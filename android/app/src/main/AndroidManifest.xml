@@ -18,7 +18,7 @@
     </queries>
 
     <application
-        android:label="美食景點雷達"
+        android:label="踩點趣"
         android:name="${applicationName}"
         android:icon="@drawable/ic_launcher">
         <activity

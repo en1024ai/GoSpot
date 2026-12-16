@@ -8,6 +8,7 @@ import '../models/place.dart';
 class StorageService {
   static const _placesKey = 'places_v1';
   static const _centersKey = 'radar_centers_v1';
+  static const _geminiApiKeyKey = 'gemini_api_key_v1';
 
   Future<List<Place>> loadPlaces() async {
     final prefs = await SharedPreferences.getInstance();
@@ -44,6 +45,21 @@ class StorageService {
           .toList();
     } catch (_) {
       return [];
+    }
+  }
+
+  /// Gemini API key（使用者自己填，只存手機本機，不上傳、不寫進程式碼）
+  Future<String> loadGeminiApiKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_geminiApiKeyKey) ?? '';
+  }
+
+  Future<void> saveGeminiApiKey(String key) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (key.trim().isEmpty) {
+      await prefs.remove(_geminiApiKeyKey);
+    } else {
+      await prefs.setString(_geminiApiKeyKey, key.trim());
     }
   }
 

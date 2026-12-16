@@ -31,7 +31,7 @@ class MeiShiJingDianLeiDaApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '美食景點雷達',
+      title: '踩點趣',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),

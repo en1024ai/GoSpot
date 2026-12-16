@@ -1,4 +1,4 @@
-# 美食景點雷達（Flutter 版）
+# 踩點趣（Flutter 版）
 
 收藏餐廳、咖啡店與景點的口袋名單 App：一份 Flutter 程式碼，
 Android 與 iOS 都能用。繁體中文介面、雷達深青綠主題、大圓角卡片。
@@ -27,7 +27,11 @@ Android 與 iOS 都能用。繁體中文介面、雷達深青綠主題、大圓�
   範圍圈＋同心內圈、編號標記，下方清單照距離排序並標出最近，
   點標記與點清單互相對照；篩選在雷達模式一樣有效；
   無座標收藏不上地圖並提示數量。地圖用 OpenStreetMap，不需 API key。
-- **網路匯入**：介面與資料模型完整（見下方限制說明）。
+- **網路匯入**：在 App 內填你自己的 Gemini API key（只存手機本機），
+  依縣市／地區、分類、來源類型（網頁/部落格、Facebook、Instagram、YouTube）、
+  指定網紅／網站／YouTuber 名稱與關鍵字，透過 Google 搜尋收集公開介紹；
+  結果先進候選清單（可篩選），勾選後才加入收藏，每間註明收集來源與原始連結，
+  自動去重，加入前依地址定位。申請 key 方式見下方。
 
 ## 安裝與執行
 
@@ -81,7 +85,7 @@ iOS：需 macOS + Xcode 與 Apple Developer 帳號，
 ### 5. 測試
 
 ```bash
-flutter test     # 地址拆分與距離工具的單元測試
+flutter test     # 地址拆分、距離、網路匯入解析／篩選的單元測試
 flutter analyze  # 靜態檢查
 ```
 
@@ -101,7 +105,7 @@ lib/
     location_service.dart       目前位置與權限處理（geolocator）
     geocoding_service.dart      地址→座標（OpenStreetMap Nominatim）
     maps_import_service.dart    Google 地圖連結解析與店名／地址拆分
-    web_import_service.dart     網路匯入 service 介面與後端串接
+    web_import_service.dart     網路匯入（Gemini API key + Google 搜尋收集）
   screens/
     home_screen.dart            首頁（清單／雷達／網路匯入切換、篩選）
     place_form_screen.dart      新增／編輯表單（含 Google 地圖匯入）
@@ -121,33 +125,51 @@ test/                           單元測試
 主要套件（版本見 `pubspec.yaml`）：flutter_map、latlong2、geolocator、
 shared_preferences、url_launcher、http。
 
-## 網路匯入的限制與串接（重要）
+## 網路匯入：填 Gemini API key 就能收集
 
-Space 版的「網路匯入」靠的是背景 AI 搜尋任務：搜尋並打開公開文章，
-整理成候選清單。**手機 App 內無法直接複製這個能力**，也不能在 App 裡
-偷抓 Facebook／Instagram（登入牆與平台條款）。所以本專案把網路匯入
-做到「介面＋資料模型＋可串接的 service 介面」：
+App 版的網路匯入用你自己的 Gemini API key，透過 Gemini API 的
+Google Search grounding 上網搜尋公開介紹，再整理成候選清單。
+不需要自架後端。
 
-- 未設定後端時，按「開始收集」會明確告知尚未串接，不會假裝有收集到資料。
-- 要真正收集，請部署一個後端服務（或使用搜尋 API），介面規格：
-  - 請求：`POST` JSON，欄位為 `county`、`district`、`category`、
-    `sourceTypes`（網頁/部落格、Facebook、Instagram、YouTube）、
-    `creatorName`（指定網紅／網站／YouTuber 名稱）、`keyword`、`count`。
-  - 回應：`{"candidates": [...]}`，每筆含 `name`、`category`、`county`、
-    `district`、`address`、`phone`、`hours`、`notes`、`sourceType`、
-    `sourceName`、`sourceUrl`、`latitude`、`longitude`。
-  - 後端應只收集公開內容，查不到就回空清單，不要捏造店家。
-- 串接方式（執行或打包時傳入，不用改程式碼）：
+### 1. 免費申請 Gemini API key
 
-```bash
-flutter run \
-  --dart-define=WEB_IMPORT_ENDPOINT=https://你的後端/collect \
-  --dart-define=WEB_IMPORT_API_KEY=你的金鑰
-```
+1. 到 <https://aistudio.google.com>（Google AI Studio），用 Google 帳號登入。
+2. 點「Get API key」→「Create API key」，選一個專案（沒有就新建）。
+3. 複製產生的 key。申請免費，不用先付費。
 
-串接後，候選清單的篩選（分類／來源類型／鄉鎮市區／關鍵字）、勾選加入、
-來源註明、自動去重與加入前定位都已實作，可直接使用。
-指定名稱時 App 會再比對來源名稱，不符的剔除，避免混入其他人的推薦。
+### 2. 貼到 App 裡
+
+打開 App 下方「網路匯入」分頁，最上方「Gemini API key（必填）」欄位
+貼上 key（眼睛圖示可顯示／隱藏，垃圾桶圖示可清除）。
+key 只存在這支手機本機（shared_preferences），不會寫進程式碼、
+不會上傳到 GitHub，也不要把 key 分享給別人或貼到公開地方。
+換手機或重裝 App 後要重新貼一次。
+
+### 3. 開始收集
+
+選縣市（可不限）、地區、分類、來源類型，填指定網紅／網站／YouTuber
+名稱（填了就只收他介紹的，來源不符會自動剔除）與關鍵字，
+按「開始收集」。搜尋約需 30 秒到 2 分鐘，畫面會顯示進度。
+結果先進候選清單，可依分類／來源類型／地區／關鍵字篩選，
+勾選後按「加入勾選的 N 間到收藏」才會加入，每間會註明收集來源
+（類型＋名稱）與原始介紹連結，已收藏過的自動去重。
+
+### 額度與注意事項
+
+- Gemini 有免費層：模型本身在免費額度內不收費，但有每分鐘／每日
+  呼叫上限，太頻繁會出現「額度用完了」，等一下再試即可。
+- Google 搜尋（grounding）依 Google 現行規定：Gemini 3 以後模型
+  每月有免費搜尋額度（目前公告 5,000 次／月，跨模型共用），
+  超過才計費；但部分帳號需要先在 Google AI Studio／Google Cloud
+  為專案啟用計費，搜尋功能才會開通。若一直出現額度錯誤，
+  請到 Google AI Studio 查看額度與計費設定，並自行評估是否啟用；
+  不啟用也不影響 App 其他功能。
+- Facebook／Instagram 只找得到公開、不用登入就看得到的貼文，
+  找不到會明說，不會硬湊或編造店家、地址與連結。
+- 收集結果是 AI 整理公開介紹，地址、電話、營業時間可能有誤或過期，
+  加入收藏前請點原始連結確認；欄位缺漏會留白，不會推算。
+- 進階使用者仍可自架後端：以 `--dart-define=WEB_IMPORT_ENDPOINT=...`
+  打包時改用後端收集（格式同舊版，見 `lib/services/web_import_service.dart`）。
 
 ## 其他注意事項
 

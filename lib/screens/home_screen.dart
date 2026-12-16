@@ -101,7 +101,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final filtered = _filter.apply(allPlaces);
 
         return Scaffold(
-          appBar: AppBar(title: const Text('美食景點雷達')),
+          appBar: AppBar(title: const Text('踩點趣')),
           floatingActionButton: _tabIndex == 2
               ? null
               : FloatingActionButton.extended(

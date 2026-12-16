@@ -5,11 +5,13 @@ import '../models/place.dart';
 import '../models/web_import.dart';
 import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
+import '../services/storage_service.dart';
 import '../services/web_import_service.dart';
 
 /// 網路匯入：依縣市／地區、來源類型、指定網紅／網站／YouTuber 名稱
-/// 收集公開介紹。介面與資料模型完整；真正收集需要後端服務，
-/// 未串接時會明確告知（見 web_import_service.dart 與 README）。
+/// 收集公開介紹。用使用者自己填的 Gemini API key（只存手機本機）
+/// 透過 Google Search grounding 搜尋，結果先進候選清單，
+/// 勾選後才加入收藏並註明來源。
 class WebImportScreen extends StatefulWidget {
   const WebImportScreen({
     super.key,
@@ -29,6 +31,9 @@ class _WebImportScreenState extends State<WebImportScreen> {
   String _district = '';
   String _category = '';
   final Set<String> _sourceTypes = {'網頁/部落格'};
+  final _apiKeyController = TextEditingController();
+  bool _showApiKey = false;
+  final _storage = StorageService();
   final _creatorController = TextEditingController();
   final _keywordController = TextEditingController();
   int _count = 5;
@@ -47,13 +52,31 @@ class _WebImportScreenState extends State<WebImportScreen> {
   final _geocoding = GeocodingService();
 
   @override
+  void initState() {
+    super.initState();
+    _storage.loadGeminiApiKey().then((key) {
+      if (mounted && key.isNotEmpty) _apiKeyController.text = key;
+    });
+  }
+
+  @override
   void dispose() {
+    _apiKeyController.dispose();
     _creatorController.dispose();
     _keywordController.dispose();
     super.dispose();
   }
 
   Future<void> _collect() async {
+    if (_apiKeyController.text.trim().isEmpty) {
+      setState(
+        () => _message =
+            '還沒填 Gemini API key。請先在上方欄位貼上你的 key；'
+            '還沒有的話，到 Google AI Studio（aistudio.google.com）'
+            '登入後點「Get API key」免費申請。',
+      );
+      return;
+    }
     if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
       setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
       return;
@@ -64,9 +87,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
     }
     setState(() {
       _collecting = true;
-      _message = null;
+      _message = '正在上網搜尋公開介紹，約需 30 秒到 2 分鐘，請不要關閉 App…';
     });
     try {
+      await _storage.saveGeminiApiKey(_apiKeyController.text);
       final candidates = await widget.service.collect(
         WebImportRequest(
           county: _county,
@@ -77,6 +101,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
           keyword: _keywordController.text.trim(),
           count: _count,
         ),
+        apiKey: _apiKeyController.text,
       );
       if (!mounted) return;
       setState(() {
@@ -174,8 +199,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
     final candidateDistricts = <String>{
       for (final c in _candidates)
         if (c.district.isNotEmpty) c.district,
-    }.toList()
-      ..sort();
+    }.toList()..sort();
     final visible = _visibleCandidateIndexes;
 
     return ListView(
@@ -197,6 +221,48 @@ class _WebImportScreenState extends State<WebImportScreen> {
                   '收集公開介紹的美食景點；每間會註明收集來源並附原始連結。',
                 ),
                 const SizedBox(height: 16),
+                TextField(
+                  controller: _apiKeyController,
+                  obscureText: !_showApiKey,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(
+                    labelText: 'Gemini API key（必填）',
+                    hintText: '貼上你在 Google AI Studio 申請的 key',
+                    helperText:
+                        'key 只存在這支手機，不會上傳或分享。'
+                        '還沒有 key：到 aistudio.google.com 登入後點「Get API key」免費申請。',
+                    helperMaxLines: 3,
+                    suffixIcon: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: Icon(
+                            _showApiKey
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                          ),
+                          tooltip: _showApiKey ? '隱藏 key' : '顯示 key',
+                          onPressed: () =>
+                              setState(() => _showApiKey = !_showApiKey),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          tooltip: '清除已儲存的 key',
+                          onPressed: () async {
+                            _apiKeyController.clear();
+                            await _storage.saveGeminiApiKey('');
+                            if (mounted) {
+                              setState(() => _message = '已清除儲存的 API key。');
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  onChanged: (value) => _storage.saveGeminiApiKey(value),
+                ),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
@@ -236,7 +302,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         onChanged: districts.isEmpty
                             ? null
                             : (value) =>
-                                setState(() => _district = value ?? ''),
+                                  setState(() => _district = value ?? ''),
                       ),
                     ),
                   ],
@@ -250,8 +316,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                     for (final c in kCategories)
                       DropdownMenuItem(value: c, child: Text(c)),
                   ],
-                  onChanged: (value) =>
-                      setState(() => _category = value ?? ''),
+                  onChanged: (value) => setState(() => _category = value ?? ''),
                 ),
                 const SizedBox(height: 12),
                 const Text('來源類型（可複選，FB／IG 通常比較久）'),
@@ -297,8 +362,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                     DropdownMenuItem(value: 10, child: Text('10 間')),
                     DropdownMenuItem(value: 20, child: Text('20 間')),
                   ],
-                  onChanged: (value) =>
-                      setState(() => _count = value ?? 5),
+                  onChanged: (value) => setState(() => _count = value ?? 5),
                 ),
                 const SizedBox(height: 16),
                 FilledButton.icon(
@@ -312,6 +376,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
                       : const Icon(Icons.travel_explore_outlined),
                   label: Text(_collecting ? '收集中…' : '開始收集'),
                 ),
+                if (_collecting) ...[
+                  const SizedBox(height: 12),
+                  const LinearProgressIndicator(),
+                ],
                 if (_message != null) ...[
                   const SizedBox(height: 12),
                   Text(_message!),
@@ -352,8 +420,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           value: _candidateSourceType,
-                          decoration:
-                              const InputDecoration(labelText: '來源類型'),
+                          decoration: const InputDecoration(labelText: '來源類型'),
                           items: [
                             const DropdownMenuItem(
                               value: '全部來源',
@@ -370,13 +437,12 @@ class _WebImportScreenState extends State<WebImportScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: DropdownButtonFormField<String>(
-                          value: candidateDistricts
-                                      .contains(_candidateDistrict) ||
+                          value:
+                              candidateDistricts.contains(_candidateDistrict) ||
                                   _candidateDistrict == '全部地區'
                               ? _candidateDistrict
                               : '全部地區',
-                          decoration:
-                              const InputDecoration(labelText: '鄉鎮市區'),
+                          decoration: const InputDecoration(labelText: '鄉鎮市區'),
                           items: [
                             const DropdownMenuItem(
                               value: '全部地區',
@@ -422,8 +488,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                 subtitle: Text(
                   [
                     _candidates[i].category,
-                    if (_candidates[i].region.isNotEmpty)
-                      _candidates[i].region,
+                    if (_candidates[i].region.isNotEmpty) _candidates[i].region,
                     if (_candidates[i].address.isNotEmpty)
                       _candidates[i].address,
                     if (_candidates[i].sourceLabel.isNotEmpty)
