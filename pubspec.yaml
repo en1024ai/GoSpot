@@ -1,0 +1,31 @@
+name: mei_shi_jing_dian_lei_da
+description: "美食景點雷達：收藏餐廳、咖啡店與景點，用目前位置或指定地點找附近最近的收藏。"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # 地圖（OpenStreetMap，不需 API key）
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  # 定位
+  geolocator: ^13.0.2
+  # 本機儲存
+  shared_preferences: ^2.3.3
+  # 開啟電話 / Google Maps / 來源連結
+  url_launcher: ^6.3.1
+  # 地理編碼與 Google 地圖短連結解析
+  http: ^1.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
