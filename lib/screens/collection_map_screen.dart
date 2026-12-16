@@ -141,6 +141,9 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
   bool _controlsExpanded = true;
   String? _selectedPlaceId;
 
+  /// 使用者按「確認」關閉過的地圖中央提示文字，避免一直擋在畫面中央。
+  String? _dismissedNoticeText;
+
   /// 上次自動縮放對應的顯示集合，避免使用者拖地圖後被拉回去。
   String _fittedSignature = '';
 
@@ -237,6 +240,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
       _applied = _draft;
       _controlsExpanded = false;
       _selectedPlaceId = null;
+      _dismissedNoticeText = null;
       // 強制重新縮放涵蓋結果，即使條件與上次相同。
       _fittedSignature = '';
     });
@@ -315,7 +319,12 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
       isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + bottomSafeInset(sheetContext)),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            16,
+            20,
+            20 + bottomSafeInset(sheetContext),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -354,10 +363,8 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                           final service = CoordinateBackfillService(
                             GeocodingService(),
                           );
-                          final outcome =
-                              await service.locateOneByName(place);
-                          await widget.repository
-                              .updateMany([outcome.place]);
+                          final outcome = await service.locateOneByName(place);
+                          await widget.repository.updateMany([outcome.place]);
                           if (!sheetContext.mounted) return;
                           Navigator.of(sheetContext).pop();
                           if (mounted) {
@@ -409,164 +416,177 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     final selected =
         visibleOnMap.where((p) => p.id == _selectedPlaceId).firstOrNull;
 
+    String? noticeText;
+    if (!_controlsExpanded) {
+      if (allPlaces.isEmpty) {
+        noticeText = '還沒有收藏。先到清單按「新增收藏」，'
+            '或用網路匯入收集，這裡就會出現你的收藏地圖。';
+      } else if (visible.isEmpty) {
+        noticeText = '這個範圍和分類下沒有收藏，點上方「修改條件」換個範圍或分類試試。';
+      } else if (visibleOnMap.isEmpty) {
+        noticeText = '這個範圍的 ${visible.length} 間收藏都還沒有座標，'
+            '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」編輯補地址／手動填座標。';
+      }
+    }
+    final showNotice =
+        noticeText != null && noticeText != _dismissedNoticeText;
+
     _scheduleFit(visibleOnMap);
 
-    return Stack(
-      children: [
-        // 地圖佔滿整個畫面，控制區以浮層呈現，不再壓縮地圖。
-        Positioned.fill(
-          child: FlutterMap(
-            mapController: _mapController,
-            options: MapOptions(
-              initialCenter: const LatLng(23.8, 120.9),
-              initialZoom: 8,
-              onTap: (_, __) => setState(() => _selectedPlaceId = null),
-            ),
-            children: [
-              TileLayer(
-                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                userAgentPackageName: 'com.example.mei_shi_jing_dian_lei_da',
+    return SafeArea(
+      top: false,
+      left: false,
+      right: false,
+      child: Stack(
+        children: [
+          // 地圖佔滿整個安全區域，控制區以浮層呈現。
+          Positioned.fill(
+            child: FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: const LatLng(23.8, 120.9),
+                initialZoom: 8,
+                onTap: (_, __) => setState(() => _selectedPlaceId = null),
               ),
-              MarkerLayer(
-                markers: [
-                  for (final place in visibleOnMap)
-                    Marker(
-                      point: LatLng(place.latitude!, place.longitude!),
-                      width: 54,
-                      height: 54,
-                      child: Center(
-                        child: GestureDetector(
-                          onTap: () =>
-                              setState(() => _selectedPlaceId = place.id),
-                          child: CategoryBadge(
-                            category: place.category,
-                            size: place.id == _selectedPlaceId ? 44 : 38,
-                            selected: place.id == _selectedPlaceId,
-                            visitCount: place.visitCount,
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.example.mei_shi_jing_dian_lei_da',
+                ),
+                MarkerLayer(
+                  markers: [
+                    for (final place in visibleOnMap)
+                      Marker(
+                        point: LatLng(place.latitude!, place.longitude!),
+                        width: 54,
+                        height: 54,
+                        child: Center(
+                          child: GestureDetector(
+                            onTap: () =>
+                                setState(() => _selectedPlaceId = place.id),
+                            child: CategoryBadge(
+                              category: place.category,
+                              size: place.id == _selectedPlaceId ? 44 : 38,
+                              selected: place.id == _selectedPlaceId,
+                              visitCount: place.visitCount,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                ],
-              ),
-              const RichAttributionWidget(
-                attributions: [
-                  TextSourceAttribution('OpenStreetMap contributors'),
-                ],
-              ),
-            ],
-          ),
-        ),
-        // 上方浮層：展開時是條件表單，套用後收合成精簡列。
-        Positioned(
-          left: 12,
-          right: 12,
-          top: 12,
-          child: _controlsExpanded
-              ? _buildControlsCard(
-                  allPlaces: allPlaces,
-                  counties: counties,
-                  draftCounty: draftCounty,
-                  draftDistricts: draftDistricts,
-                  draftDistrict: draftDistrict,
-                )
-              : _buildSummaryBar(
-                  visibleCount: visible.length,
-                  totalCount: allPlaces.length,
-                  noCoordinate: noCoordinate,
-                  hiddenWithCoordinates: allPlaces
-                      .where((p) =>
-                          p.hasCoordinates &&
-                          !visibleOnMap.any((v) => v.id == p.id))
-                      .length,
-                ),
-        ),
-        if (_backfillMessage != null && selected == null)
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: bottomOverlayOffset(context),
-            child: Card(
-              elevation: 4,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-                child: Row(
-                  children: [
-                    if (_backfilling) ...[
-                      const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 10),
-                    ],
-                    Expanded(child: Text(_backfillMessage!)),
-                    if (!_backfilling)
-                      IconButton(
-                        icon: const Icon(Icons.close),
-                        tooltip: '關閉提示',
-                        onPressed: () =>
-                            setState(() => _backfillMessage = null),
-                      ),
                   ],
                 ),
-              ),
+                const RichAttributionWidget(
+                  attributions: [
+                    TextSourceAttribution('OpenStreetMap contributors'),
+                  ],
+                ),
+              ],
             ),
           ),
-        // 縮放按鈕（右側，不擋圖標與小卡）
-        Positioned(
-          right: 12,
-          top: _controlsExpanded ? null : 150,
-          bottom: _controlsExpanded ? 96 + bottomSafeInset(context) : null,
-          child: Column(
-            children: [
-              _MapZoomButton(
-                icon: Icons.add,
-                tooltip: '放大地圖',
-                onPressed: () {
-                  final camera = _mapController.camera;
-                  _mapController.move(camera.center, camera.zoom + 1);
-                },
-              ),
-              const SizedBox(height: 8),
-              _MapZoomButton(
-                icon: Icons.remove,
-                tooltip: '縮小地圖',
-                onPressed: () {
-                  final camera = _mapController.camera;
-                  _mapController.move(camera.center, camera.zoom - 1);
-                },
-              ),
-            ],
-          ),
-        ),
-        if (!_controlsExpanded && allPlaces.isEmpty)
-          const _MapNotice(
-            text: '還沒有收藏。先到清單按「新增收藏」，'
-                '或用網路匯入收集，這裡就會出現你的收藏地圖。',
-          )
-        else if (!_controlsExpanded && visible.isEmpty)
-          const _MapNotice(text: '這個範圍和分類下沒有收藏，點上方「修改條件」換個範圍或分類試試。')
-        else if (!_controlsExpanded && visibleOnMap.isEmpty)
-          _MapNotice(
-            text: '這個範圍的 ${visible.length} 間收藏都還沒有座標，'
-                '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」編輯補地址／手動填座標。',
-          ),
-        if (selected != null)
+          // 上方浮層：展開時是條件表單，套用後收合成精簡列。
           Positioned(
             left: 12,
             right: 12,
-            bottom: bottomOverlayOffset(context),
-            child: _SelectedPlaceCard(
-              place: selected,
-              onClose: () => setState(() => _selectedPlaceId = null),
-              onGoogleMaps: () => _openGoogleMaps(selected),
-              onEdit: () => widget.onEdit(selected),
-              onCheckIn: () => _checkIn(selected),
-              onAdjustVisit: (delta) => _adjustVisit(selected, delta),
+            top: 12,
+            child: _controlsExpanded
+                ? _buildControlsCard(
+                    allPlaces: allPlaces,
+                    counties: counties,
+                    draftCounty: draftCounty,
+                    draftDistricts: draftDistricts,
+                    draftDistrict: draftDistrict,
+                  )
+                : _buildSummaryBar(
+                    visibleCount: visible.length,
+                    totalCount: allPlaces.length,
+                    noCoordinate: noCoordinate,
+                    hiddenWithCoordinates: allPlaces
+                        .where((p) =>
+                            p.hasCoordinates &&
+                            !visibleOnMap.any((v) => v.id == p.id))
+                        .length,
+                  ),
+          ),
+          if (_backfillMessage != null && selected == null)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: bottomOverlayOffset(context),
+              child: Card(
+                elevation: 4,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                  child: Row(
+                    children: [
+                      if (_backfilling) ...[
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(child: Text(_backfillMessage!)),
+                      if (!_backfilling)
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => _backfillMessage = null),
+                          child: const Text('確認'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          // 縮放按鈕（右側，不擋圖標與小卡）
+          Positioned(
+            right: 12,
+            top: _controlsExpanded ? null : 150,
+            bottom: _controlsExpanded ? 96 + bottomSafeInset(context) : null,
+            child: Column(
+              children: [
+                _MapZoomButton(
+                  icon: Icons.add,
+                  tooltip: '放大地圖',
+                  onPressed: () {
+                    final camera = _mapController.camera;
+                    _mapController.move(camera.center, camera.zoom + 1);
+                  },
+                ),
+                const SizedBox(height: 8),
+                _MapZoomButton(
+                  icon: Icons.remove,
+                  tooltip: '縮小地圖',
+                  onPressed: () {
+                    final camera = _mapController.camera;
+                    _mapController.move(camera.center, camera.zoom - 1);
+                  },
+                ),
+              ],
             ),
           ),
-      ],
+          if (showNotice)
+            _MapNotice(
+              text: noticeText,
+              onConfirm: () =>
+                  setState(() => _dismissedNoticeText = noticeText),
+            ),
+          if (selected != null)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: bottomOverlayOffset(context),
+              child: _SelectedPlaceCard(
+                place: selected,
+                onClose: () => setState(() => _selectedPlaceId = null),
+                onGoogleMaps: () => _openGoogleMaps(selected),
+                onEdit: () => widget.onEdit(selected),
+                onCheckIn: () => _checkIn(selected),
+                onAdjustVisit: (delta) => _adjustVisit(selected, delta),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -584,171 +604,175 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
           district: draftDistrict,
         ) !=
         _applied;
+    final maxCardHeight = MediaQuery.sizeOf(context).height * 0.72;
     return Card(
       elevation: 4,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Text('搜尋條件', style: theme.textTheme.titleMedium),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '共收藏 ${allPlaces.length} 間，填好按確認',
-                    style: theme.textTheme.bodySmall,
-                    overflow: TextOverflow.ellipsis,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxCardHeight),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Text('搜尋條件', style: theme.textTheme.titleMedium),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '共收藏 ${allPlaces.length} 間，填好按確認',
+                      style: theme.textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('全國'),
-                  selected: _draft.mode == CollectionMapScopeMode.nationwide,
-                  onSelected: (_) => _setDraftMode(
-                      CollectionMapScopeMode.nationwide, counties),
-                ),
-                ChoiceChip(
-                  label: const Text('縣市'),
-                  selected: _draft.mode == CollectionMapScopeMode.county,
-                  onSelected: counties.isEmpty
-                      ? null
-                      : (_) => _setDraftMode(
-                          CollectionMapScopeMode.county, counties),
-                ),
-                ChoiceChip(
-                  label: const Text('地區'),
-                  selected: _draft.mode == CollectionMapScopeMode.district,
-                  onSelected: counties.isEmpty
-                      ? null
-                      : (_) => _setDraftMode(
-                          CollectionMapScopeMode.district, counties),
-                ),
-              ],
-            ),
-            if (_draft.mode != CollectionMapScopeMode.nationwide) ...[
+                ],
+              ),
               const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('全國'),
+                    selected: _draft.mode == CollectionMapScopeMode.nationwide,
+                    onSelected: (_) => _setDraftMode(
+                        CollectionMapScopeMode.nationwide, counties),
+                  ),
+                  ChoiceChip(
+                    label: const Text('縣市'),
+                    selected: _draft.mode == CollectionMapScopeMode.county,
+                    onSelected: counties.isEmpty
+                        ? null
+                        : (_) => _setDraftMode(
+                            CollectionMapScopeMode.county, counties),
+                  ),
+                  ChoiceChip(
+                    label: const Text('地區'),
+                    selected: _draft.mode == CollectionMapScopeMode.district,
+                    onSelected: counties.isEmpty
+                        ? null
+                        : (_) => _setDraftMode(
+                            CollectionMapScopeMode.district, counties),
+                  ),
+                ],
+              ),
+              if (_draft.mode != CollectionMapScopeMode.nationwide) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: draftCounty.isEmpty ? null : draftCounty,
+                        decoration: const InputDecoration(labelText: '縣市'),
+                        items: [
+                          for (final c in counties)
+                            DropdownMenuItem(
+                              value: c,
+                              child: Text(
+                                c == kOtherCounty ? '其他（地區未填）' : c,
+                              ),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _draft = _draft.copyWith(
+                            county: value ?? '',
+                            district: '',
+                          );
+                        }),
+                      ),
+                    ),
+                    if (_draft.mode == CollectionMapScopeMode.district) ...[
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: draftDistrict.isEmpty ? null : draftDistrict,
+                          decoration: const InputDecoration(labelText: '地區'),
+                          hint: const Text('無地區資料'),
+                          items: [
+                            for (final d in draftDistricts)
+                              DropdownMenuItem(value: d, child: Text(d)),
+                          ],
+                          onChanged: draftDistricts.isEmpty
+                              ? null
+                              : (value) => setState(() {
+                                    _draft =
+                                        _draft.copyWith(district: value ?? '');
+                                  }),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final c in ['全部', ...kCategories])
+                    ChoiceChip(
+                      label: Text(c),
+                      selected: _draft.category == c,
+                      onSelected: (_) =>
+                          setState(() => _draft = _draft.copyWith(category: c)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text('到訪：'),
+                  for (final v in VisitFilter.values)
+                    ChoiceChip(
+                      label: Text(v.label),
+                      selected: _draft.visit == v,
+                      onSelected: (_) =>
+                          setState(() => _draft = _draft.copyWith(visit: v)),
+                    ),
+                ],
+              ),
+              if (allPlaces.any((p) => !p.hasCoordinates)) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '有 ${allPlaces.where((p) => !p.hasCoordinates).length} 間尚無座標，'
+                  '有地址的可自動補座標後標示；沒有地址的請編輯補地址或座標。',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: CoordinateBackfillButton(repository: widget.repository),
+                ),
+              ],
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<String>(
-                      value: draftCounty.isEmpty ? null : draftCounty,
-                      decoration: const InputDecoration(labelText: '縣市'),
-                      items: [
-                        for (final c in counties)
-                          DropdownMenuItem(
-                            value: c,
-                            child: Text(
-                              c == kOtherCounty ? '其他（地區未填）' : c,
-                            ),
-                          ),
-                      ],
-                      onChanged: (value) => setState(() {
+                    child: FilledButton.icon(
+                      onPressed: () {
                         _draft = _draft.copyWith(
-                          county: value ?? '',
-                          district: '',
+                          county: draftCounty,
+                          district: draftDistrict,
                         );
-                      }),
+                        _applyConditions(allPlaces);
+                      },
+                      icon: const Icon(Icons.check),
+                      label: Text(draftChanged ? '確認套用' : '確認，看地圖'),
                     ),
                   ),
-                  if (_draft.mode == CollectionMapScopeMode.district) ...[
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: draftDistrict.isEmpty ? null : draftDistrict,
-                        decoration: const InputDecoration(labelText: '地區'),
-                        hint: const Text('無地區資料'),
-                        items: [
-                          for (final d in draftDistricts)
-                            DropdownMenuItem(value: d, child: Text(d)),
-                        ],
-                        onChanged: draftDistricts.isEmpty
-                            ? null
-                            : (value) => setState(() {
-                                  _draft =
-                                      _draft.copyWith(district: value ?? '');
-                                }),
-                      ),
-                    ),
-                  ],
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: _cancelEditing,
+                    child: const Text('取消'),
+                  ),
                 ],
               ),
             ],
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final c in ['全部', ...kCategories])
-                  ChoiceChip(
-                    label: Text(c),
-                    selected: _draft.category == c,
-                    onSelected: (_) =>
-                        setState(() => _draft = _draft.copyWith(category: c)),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                const Text('到訪：'),
-                for (final v in VisitFilter.values)
-                  ChoiceChip(
-                    label: Text(v.label),
-                    selected: _draft.visit == v,
-                    onSelected: (_) =>
-                        setState(() => _draft = _draft.copyWith(visit: v)),
-                  ),
-              ],
-            ),
-            if (allPlaces.any((p) => !p.hasCoordinates)) ...[
-              const SizedBox(height: 12),
-              Text(
-                '有 ${allPlaces.where((p) => !p.hasCoordinates).length} 間尚無座標，'
-                '有地址的可自動補座標後標示；沒有地址的請編輯補地址或座標。',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: CoordinateBackfillButton(repository: widget.repository),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () {
-                      _draft = _draft.copyWith(
-                        county: draftCounty,
-                        district: draftDistrict,
-                      );
-                      _applyConditions(allPlaces);
-                    },
-                    icon: const Icon(Icons.check),
-                    label: Text(draftChanged ? '確認套用' : '確認，看地圖'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: _cancelEditing,
-                  child: const Text('取消'),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -868,9 +892,13 @@ class _MapZoomButton extends StatelessWidget {
 }
 
 class _MapNotice extends StatelessWidget {
-  const _MapNotice({required this.text});
+  const _MapNotice({
+    required this.text,
+    required this.onConfirm,
+  });
 
   final String text;
+  final VoidCallback onConfirm;
 
   @override
   Widget build(BuildContext context) {
@@ -879,9 +907,20 @@ class _MapNotice extends StatelessWidget {
       right: 16,
       top: 180,
       child: Card(
+        elevation: 6,
         child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(text, textAlign: TextAlign.center),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(text, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: onConfirm,
+                child: const Text('確認'),
+              ),
+            ],
+          ),
         ),
       ),
     );
