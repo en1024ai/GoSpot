@@ -102,3 +102,126 @@ List<Place> filterCollectionMap(
     return true;
   }).toList();
 }
+
+/// 收藏地圖搜尋條件（草稿與已套用各一份，按「確認套用」才生效）。
+class CollectionMapConditions {
+  const CollectionMapConditions({
+    this.mode = CollectionMapScopeMode.nationwide,
+    this.county = '',
+    this.district = '',
+    this.category = '全部',
+    this.visit = VisitFilter.all,
+  });
+
+  final CollectionMapScopeMode mode;
+  final String county;
+  final String district;
+  final String category;
+  final VisitFilter visit;
+
+  CollectionMapConditions copyWith({
+    CollectionMapScopeMode? mode,
+    String? county,
+    String? district,
+    String? category,
+    VisitFilter? visit,
+  }) {
+    return CollectionMapConditions(
+      mode: mode ?? this.mode,
+      county: county ?? this.county,
+      district: district ?? this.district,
+      category: category ?? this.category,
+      visit: visit ?? this.visit,
+    );
+  }
+
+  /// 依此條件篩選收藏。
+  List<Place> apply(List<Place> places) => filterCollectionMap(
+        places,
+        mode: mode,
+        county: county,
+        district: district,
+        category: category,
+        visit: visit,
+      );
+
+  /// 精簡列顯示的條件摘要，例如「高雄市・楠梓區・美食・已到訪」。
+  String get summary {
+    final scope = switch (mode) {
+      CollectionMapScopeMode.nationwide => '全國',
+      CollectionMapScopeMode.county =>
+        county == kOtherCounty ? '其他（地區未填）' : county,
+      CollectionMapScopeMode.district => [
+          county == kOtherCounty ? '其他（地區未填）' : county,
+          district
+        ].where((s) => s.isNotEmpty).join('・'),
+    };
+    return [
+      scope,
+      if (category != '全部') category,
+      if (visit != VisitFilter.all) visit.label,
+    ].where((s) => s.isNotEmpty).join('・');
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CollectionMapConditions &&
+      other.mode == mode &&
+      other.county == county &&
+      other.district == district &&
+      other.category == category &&
+      other.visit == visit;
+
+  @override
+  int get hashCode => Object.hash(mode, county, district, category, visit);
+}
+
+/// 地圖自動縮放目標：涵蓋所有有座標收藏的範圍。
+class MapFitTarget {
+  const MapFitTarget({
+    required this.minLatitude,
+    required this.maxLatitude,
+    required this.minLongitude,
+    required this.maxLongitude,
+    required this.pointCount,
+  });
+
+  final double minLatitude;
+  final double maxLatitude;
+  final double minLongitude;
+  final double maxLongitude;
+  final int pointCount;
+
+  bool get isSinglePoint => pointCount == 1;
+  double get centerLatitude => (minLatitude + maxLatitude) / 2;
+  double get centerLongitude => (minLongitude + maxLongitude) / 2;
+
+  /// 單點置中時的建議 zoom（看得清周邊街道，又不會太近）。
+  double get singlePointZoom => 15;
+
+  /// 多點 fit bounds 時的 zoom 上限，避免點太集中時放得過大。
+  double get maxZoom => 16;
+}
+
+/// 由收藏座標計算縮放目標；沒有座標的收藏不計入，全無座標回傳 null。
+MapFitTarget? mapFitTargetOf(List<Place> places) {
+  final points = places.where((p) => p.hasCoordinates).toList();
+  if (points.isEmpty) return null;
+  var minLat = points.first.latitude!;
+  var maxLat = minLat;
+  var minLng = points.first.longitude!;
+  var maxLng = minLng;
+  for (final place in points.skip(1)) {
+    if (place.latitude! < minLat) minLat = place.latitude!;
+    if (place.latitude! > maxLat) maxLat = place.latitude!;
+    if (place.longitude! < minLng) minLng = place.longitude!;
+    if (place.longitude! > maxLng) maxLng = place.longitude!;
+  }
+  return MapFitTarget(
+    minLatitude: minLat,
+    maxLatitude: maxLat,
+    minLongitude: minLng,
+    maxLongitude: maxLng,
+    pointCount: points.length,
+  );
+}
