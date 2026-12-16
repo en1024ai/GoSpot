@@ -138,23 +138,37 @@ List<GeocodeQuery> buildGeocodeQueries({
 
 /// 座標是否落在台灣（含離島）合理範圍，避免標到國外同名地點。
 bool isInTaiwanBounds(double latitude, double longitude) =>
-    latitude >= 21.0 && latitude <= 26.6 && longitude >= 117.5 && longitude <= 122.6;
+    latitude >= 21.0 &&
+    latitude <= 26.6 &&
+    longitude >= 117.5 &&
+    longitude <= 122.6;
+
+String _normalizeTai(String text) => text.replaceAll('臺', '台');
 
 String _countyOf(String text) =>
-    RegExp(r'([\u4e00-\u9fff]{2,3}[縣市])').firstMatch(text)?.group(1) ?? '';
+    RegExp(r'([\u4e00-\u9fff]{2,3}[縣市])')
+        .firstMatch(_normalizeTai(text))
+        ?.group(1) ??
+    '';
 
 String _roadOf(String address) =>
     RegExp(r'([\u4e00-\u9fffA-Za-z0-9]{1,12}?(?:路|街|大道))')
-        .firstMatch(address)
+        .firstMatch(_normalizeTai(address))
+        ?.group(1) ??
+    '';
+
+String _districtOf(String text) =>
+    RegExp(r'[縣市]([\u4e00-\u9fff]{1,4}[區鄉鎮市])')
+        .firstMatch(_normalizeTai(text))
         ?.group(1) ??
     '';
 
 /// 定位結果合理性檢查：不採信明顯標錯的座標（寧可留白也不亂標）。
 ///
 /// - 必須在台灣範圍；
-/// - 已知縣市時，結果縣市不同就拒絕；
+/// - 已知縣市時，結果縣市不同就拒絕（臺／台視為相同）；
 /// - 用店名查的結果，顯示名稱須含店名核心字（避免查到地區中心點）；
-/// - 用地址查的結果，顯示名稱須含路名或縣市/地區其一。
+/// - 用地址查的結果：若地址含路／街／大道，結果必須吻合路名，絕不採信僅為縣市或行政區中心點的座標。
 bool isPlausibleGeocodeResult(
   GeocodeResult result, {
   required String name,
@@ -164,7 +178,8 @@ bool isPlausibleGeocodeResult(
 }) {
   final point = result.point;
   if (!isInTaiwanBounds(point.latitude, point.longitude)) return false;
-  final display = result.displayName;
+
+  final display = _normalizeTai(result.displayName);
   final expectedCounty = _countyOf(region.isNotEmpty ? region : address);
   final resultCounty = _countyOf(display);
   if (expectedCounty.isNotEmpty &&
@@ -172,34 +187,59 @@ bool isPlausibleGeocodeResult(
       expectedCounty != resultCounty) {
     return false;
   }
+
+  final road = _roadOf(address);
   if (kind == GeocodeQueryKind.nameRegion ||
       kind == GeocodeQueryKind.nameAddress) {
-    final storeName = name.trim();
+    final storeName = _normalizeTai(name.trim());
     if (storeName.isEmpty) return false;
     if (display.contains(storeName)) return true;
     // 店名核心：取前段文字（去掉分店/括號尾綴），至少 2 字須出現在結果中
-    final core = storeName
-        .split(RegExp(r'[（(【\s・\-—]'))
-        .first
-        .trim();
+    final core = storeName.split(RegExp(r'[（(【\s・\-—]')).first.trim();
     if (core.length >= 2 && display.contains(core)) return true;
     // 店名查不到但地址路名吻合，也可採信（nameAddress 查詢）
-    final road = _roadOf(address);
     return kind == GeocodeQueryKind.nameAddress &&
         road.isNotEmpty &&
         display.contains(road);
   }
-  final road = _roadOf(address);
-  if (road.isNotEmpty && display.contains(road)) return true;
-  if (expectedCounty.isNotEmpty && display.contains(expectedCounty)) {
-    return true;
+
+  // 地址查詢：如果地址明確有路/街/大道，結果必須包含路名，避免採信區公所/行政區中心點
+  if (road.isNotEmpty) {
+    return display.contains(road);
   }
-  final district =
-      RegExp(r'[縣市]([\u4e00-\u9fff]{1,4}[區鄉鎮市])').firstMatch(address)?.group(1) ??
-          '';
-  if (district.isNotEmpty && display.contains(district)) return true;
+
+  // 沒有路名（例如鄉村地名/村里門牌），比對村里或行政區（但不採信只有縣市名的縣市中心點）
+  final village = RegExp(r'([\u4e00-\u9fff]{1,4}[村里])')
+          .firstMatch(_normalizeTai(address))
+          ?.group(1) ??
+      '';
+  if (village.isNotEmpty) {
+    return display.contains(village);
+  }
+
+  final district = _districtOf(address);
+  if (district.isNotEmpty) {
+    // 若結果只是「區, 縣市, 台灣」的純行政區中心點，且地址還包含其他門牌或地標字樣，不採信
+    final displayParts = display
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final isPureAdminCentroid =
+        displayParts.length <= 3 && displayParts.first == district;
+    final strippedAddress = _normalizeTai(address)
+        .replaceAll(RegExp(r'^\d{3,6}\s*'), '')
+        .replaceAll(expectedCounty, '')
+        .replaceAll(district, '')
+        .trim();
+    if (isPureAdminCentroid && strippedAddress.isNotEmpty) {
+      return false;
+    }
+    return display.contains(district);
+  }
+
   // 地址本身沒有可比對的縣市/地區/路名時，只能確認在台灣範圍內
-  return road.isEmpty && expectedCounty.isEmpty && district.isEmpty;
+  return expectedCounty.isEmpty;
 }
 
 /// 一間收藏的定位結果（成功座標或失敗原因）
@@ -261,8 +301,7 @@ class PlaceGeocoder {
         }
         sawImplausible = true;
       }
-      if (i < queries.length - 1 &&
-          delayBetweenQueries > Duration.zero) {
+      if (i < queries.length - 1 && delayBetweenQueries > Duration.zero) {
         await Future<void>.delayed(delayBetweenQueries);
       }
     }
