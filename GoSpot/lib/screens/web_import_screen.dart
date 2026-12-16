@@ -1,0 +1,447 @@
+import 'package:flutter/material.dart';
+
+import '../data/taiwan_regions.dart';
+import '../models/place.dart';
+import '../models/web_import.dart';
+import '../services/geocoding_service.dart';
+import '../services/place_repository.dart';
+import '../services/web_import_service.dart';
+
+/// 網路匯入：依縣市／地區、來源類型、指定網紅／網站／YouTuber 名稱
+/// 收集公開介紹。介面與資料模型完整；真正收集需要後端服務，
+/// 未串接時會明確告知（見 web_import_service.dart 與 README）。
+class WebImportScreen extends StatefulWidget {
+  const WebImportScreen({
+    super.key,
+    required this.repository,
+    required this.service,
+  });
+
+  final PlaceRepository repository;
+  final WebImportService service;
+
+  @override
+  State<WebImportScreen> createState() => _WebImportScreenState();
+}
+
+class _WebImportScreenState extends State<WebImportScreen> {
+  String _county = '';
+  String _district = '';
+  String _category = '';
+  final Set<String> _sourceTypes = {'網頁/部落格'};
+  final _creatorController = TextEditingController();
+  final _keywordController = TextEditingController();
+  int _count = 5;
+
+  bool _collecting = false;
+  String? _message;
+  List<WebImportCandidate> _candidates = [];
+  final Set<int> _checked = {};
+
+  // 候選清單篩選
+  String _candidateCategory = '全部';
+  String _candidateSourceType = '全部來源';
+  String _candidateDistrict = '全部地區';
+  String _candidateKeyword = '';
+
+  final _geocoding = GeocodingService();
+
+  @override
+  void dispose() {
+    _creatorController.dispose();
+    _keywordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _collect() async {
+    if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
+      setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
+      return;
+    }
+    if (_sourceTypes.isEmpty) {
+      setState(() => _message = '請至少勾選一種來源類型。');
+      return;
+    }
+    setState(() {
+      _collecting = true;
+      _message = null;
+    });
+    try {
+      final candidates = await widget.service.collect(
+        WebImportRequest(
+          county: _county,
+          district: _district,
+          category: _category,
+          sourceTypes: _sourceTypes.toList(),
+          creatorName: _creatorController.text.trim(),
+          keyword: _keywordController.text.trim(),
+          count: _count,
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _candidates = candidates;
+        _checked
+          ..clear()
+          ..addAll(List.generate(candidates.length, (i) => i));
+        _message = candidates.isEmpty
+            ? '沒有收集到符合條件的公開介紹，換個縣市或名稱再試。'
+            : '收集到 ${candidates.length} 間候選，勾選後加入收藏。';
+      });
+    } on WebImportNotConfiguredException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } on WebImportException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _message = '收集失敗：$e');
+    } finally {
+      if (mounted) setState(() => _collecting = false);
+    }
+  }
+
+  List<int> get _visibleCandidateIndexes {
+    final kw = _candidateKeyword.trim().toLowerCase();
+    return [
+      for (var i = 0; i < _candidates.length; i++)
+        if ((_candidateCategory == '全部' ||
+                _candidates[i].category == _candidateCategory) &&
+            (_candidateSourceType == '全部來源' ||
+                _candidates[i].sourceType == _candidateSourceType) &&
+            (_candidateDistrict == '全部地區' ||
+                _candidates[i].district == _candidateDistrict) &&
+            (kw.isEmpty ||
+                '${_candidates[i].name} ${_candidates[i].address} ${_candidates[i].sourceName}'
+                    .toLowerCase()
+                    .contains(kw)))
+          i,
+    ];
+  }
+
+  Future<void> _addChecked() async {
+    final selected = [
+      for (final i in _checked)
+        if (i < _candidates.length) _candidates[i],
+    ];
+    if (selected.isEmpty) {
+      setState(() => _message = '請先勾選要加入的候選。');
+      return;
+    }
+    setState(() => _collecting = true);
+    // 沒有座標的候選，加入前依地址定位（定位不到留白）
+    final prepared = <WebImportCandidate>[];
+    for (final c in selected) {
+      if ((c.latitude == null || c.longitude == null) &&
+          c.address.trim().isNotEmpty) {
+        final result = await _geocoding.geocode(c.address);
+        if (result != null) {
+          prepared.add(
+            WebImportCandidate(
+              name: c.name,
+              category: c.category,
+              county: c.county,
+              district: c.district,
+              address: c.address,
+              phone: c.phone,
+              hours: c.hours,
+              notes: c.notes,
+              sourceType: c.sourceType,
+              sourceName: c.sourceName,
+              sourceUrl: c.sourceUrl,
+              latitude: result.point.latitude,
+              longitude: result.point.longitude,
+            ),
+          );
+          continue;
+        }
+      }
+      prepared.add(c);
+    }
+    final added = await widget.repository.addCandidates(prepared);
+    if (!mounted) return;
+    setState(() {
+      _collecting = false;
+      _message = added == selected.length
+          ? '已加入 $added 間收藏。'
+          : '已加入 $added 間（其餘已收藏過，自動去重）。';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final districts = _county.isEmpty
+        ? const <String>[]
+        : (kTaiwanRegions[_county] ?? const <String>[]);
+    final candidateDistricts = <String>{
+      for (final c in _candidates)
+        if (c.district.isNotEmpty) c.district,
+    }.toList()
+      ..sort();
+    final visible = _visibleCandidateIndexes;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '從網路公開介紹收集',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  '依縣市地區、來源類型或指定網紅／網站／YouTuber 名稱，'
+                  '收集公開介紹的美食景點；每間會註明收集來源並附原始連結。',
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _county,
+                        decoration: const InputDecoration(labelText: '縣市'),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('不限縣市'),
+                          ),
+                          for (final county in kTaiwanRegions.keys)
+                            DropdownMenuItem(
+                              value: county,
+                              child: Text(county),
+                            ),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _county = value ?? '';
+                          _district = '';
+                        }),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: districts.contains(_district) ? _district : '',
+                        decoration: const InputDecoration(labelText: '鄉鎮市區'),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('不限地區'),
+                          ),
+                          for (final d in districts)
+                            DropdownMenuItem(value: d, child: Text(d)),
+                        ],
+                        onChanged: districts.isEmpty
+                            ? null
+                            : (value) =>
+                                setState(() => _district = value ?? ''),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: _category,
+                  decoration: const InputDecoration(labelText: '分類'),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('全部分類')),
+                    for (final c in kCategories)
+                      DropdownMenuItem(value: c, child: Text(c)),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _category = value ?? ''),
+                ),
+                const SizedBox(height: 12),
+                const Text('來源類型（可複選，FB／IG 通常比較久）'),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final type in kWebSourceTypes)
+                      FilterChip(
+                        label: Text(type),
+                        selected: _sourceTypes.contains(type),
+                        onSelected: (selected) => setState(() {
+                          if (selected) {
+                            _sourceTypes.add(type);
+                          } else {
+                            _sourceTypes.remove(type);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _creatorController,
+                  decoration: const InputDecoration(
+                    labelText: '指定網紅／網站／YouTuber 名稱',
+                    hintText: '填了就只收集他介紹過的店家（記得勾對應來源類型）',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _keywordController,
+                  decoration: const InputDecoration(
+                    labelText: '主題關鍵字',
+                    hintText: '例如：拉麵、夜市、親子景點',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  value: _count,
+                  decoration: const InputDecoration(labelText: '收集數量'),
+                  items: const [
+                    DropdownMenuItem(value: 5, child: Text('5 間（快速）')),
+                    DropdownMenuItem(value: 10, child: Text('10 間')),
+                    DropdownMenuItem(value: 20, child: Text('20 間')),
+                  ],
+                  onChanged: (value) =>
+                      setState(() => _count = value ?? 5),
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _collecting ? null : _collect,
+                  icon: _collecting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.travel_explore_outlined),
+                  label: Text(_collecting ? '收集中…' : '開始收集'),
+                ),
+                if (_message != null) ...[
+                  const SizedBox(height: 12),
+                  Text(_message!),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (_candidates.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '候選清單（勾選後加入收藏）',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final c in ['全部', ...kCategories])
+                        ChoiceChip(
+                          label: Text(c),
+                          selected: _candidateCategory == c,
+                          onSelected: (_) =>
+                              setState(() => _candidateCategory = c),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: _candidateSourceType,
+                          decoration:
+                              const InputDecoration(labelText: '來源類型'),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '全部來源',
+                              child: Text('全部來源'),
+                            ),
+                            for (final t in kWebSourceTypes)
+                              DropdownMenuItem(value: t, child: Text(t)),
+                          ],
+                          onChanged: (value) => setState(
+                            () => _candidateSourceType = value ?? '全部來源',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: candidateDistricts
+                                      .contains(_candidateDistrict) ||
+                                  _candidateDistrict == '全部地區'
+                              ? _candidateDistrict
+                              : '全部地區',
+                          decoration:
+                              const InputDecoration(labelText: '鄉鎮市區'),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '全部地區',
+                              child: Text('全部地區'),
+                            ),
+                            for (final d in candidateDistricts)
+                              DropdownMenuItem(value: d, child: Text(d)),
+                          ],
+                          onChanged: (value) => setState(
+                            () => _candidateDistrict = value ?? '全部地區',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: '關鍵字',
+                      hintText: '搜尋候選店名、地址或來源…',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (value) =>
+                        setState(() => _candidateKeyword = value),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          for (final i in visible) ...[
+            Card(
+              child: CheckboxListTile(
+                value: _checked.contains(i),
+                onChanged: (checked) => setState(() {
+                  if (checked == true) {
+                    _checked.add(i);
+                  } else {
+                    _checked.remove(i);
+                  }
+                }),
+                title: Text(_candidates[i].name),
+                subtitle: Text(
+                  [
+                    _candidates[i].category,
+                    if (_candidates[i].region.isNotEmpty)
+                      _candidates[i].region,
+                    if (_candidates[i].address.isNotEmpty)
+                      _candidates[i].address,
+                    if (_candidates[i].sourceLabel.isNotEmpty)
+                      '收集來源：${_candidates[i].sourceLabel}',
+                  ].join('\n'),
+                ),
+                isThreeLine: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          FilledButton.icon(
+            onPressed: _collecting ? null : _addChecked,
+            icon: const Icon(Icons.bookmark_add_outlined),
+            label: Text('加入勾選的 ${_checked.length} 間到收藏'),
+          ),
+        ],
+      ],
+    );
+  }
+}

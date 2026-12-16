@@ -1,0 +1,101 @@
+import 'package:flutter/foundation.dart';
+
+import '../models/place.dart';
+import '../models/web_import.dart';
+import 'storage_service.dart';
+
+/// 收藏資料的單一來源（ChangeNotifier，簡單狀態管理）
+class PlaceRepository extends ChangeNotifier {
+  PlaceRepository(this._storage);
+
+  final StorageService _storage;
+
+  List<Place> _places = [];
+  List<RadarCenter> _recentCenters = [];
+  bool _loaded = false;
+
+  List<Place> get places => List.unmodifiable(_places);
+  List<RadarCenter> get recentCenters => List.unmodifiable(_recentCenters);
+  bool get loaded => _loaded;
+
+  Future<void> load() async {
+    _places = await _storage.loadPlaces();
+    _recentCenters = await _storage.loadCenters();
+    _loaded = true;
+    notifyListeners();
+  }
+
+  String newId() =>
+      '${DateTime.now().microsecondsSinceEpoch}-${_places.length}';
+
+  Future<void> add(Place place) async {
+    _places = [place, ..._places];
+    notifyListeners();
+    await _storage.savePlaces(_places);
+  }
+
+  Future<void> update(Place place) async {
+    _places = [
+      for (final p in _places) p.id == place.id ? place : p,
+    ];
+    notifyListeners();
+    await _storage.savePlaces(_places);
+  }
+
+  Future<void> delete(String id) async {
+    _places = _places.where((p) => p.id != id).toList();
+    notifyListeners();
+    await _storage.savePlaces(_places);
+  }
+
+  /// 加入網路匯入候選，自動去重（同店名＋同地址視為已收藏）。
+  /// 回傳實際新增的筆數。
+  Future<int> addCandidates(List<WebImportCandidate> candidates) async {
+    final existingKeys = _places
+        .map((p) => '${p.name.trim()}|${p.address.trim()}')
+        .toSet();
+    final now = DateTime.now();
+    var added = 0;
+    final newPlaces = <Place>[];
+    for (final c in candidates) {
+      final key = '${c.name.trim()}|${c.address.trim()}';
+      if (existingKeys.contains(key)) continue;
+      existingKeys.add(key);
+      newPlaces.add(
+        Place(
+          id: '${now.microsecondsSinceEpoch}-$added',
+          name: c.name,
+          category: c.category,
+          region: c.region,
+          address: c.address,
+          phone: c.phone,
+          hours: c.hours,
+          notes: c.notes,
+          sourceUrl: c.sourceUrl,
+          sourceName: c.sourceName,
+          sourceType: c.sourceType,
+          latitude: c.latitude,
+          longitude: c.longitude,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      added++;
+    }
+    if (newPlaces.isNotEmpty) {
+      _places = [...newPlaces, ..._places];
+      notifyListeners();
+      await _storage.savePlaces(_places);
+    }
+    return added;
+  }
+
+  Future<void> rememberCenter(RadarCenter center) async {
+    _recentCenters = [
+      center,
+      ..._recentCenters.where((c) => c.label != center.label),
+    ].take(6).toList();
+    notifyListeners();
+    await _storage.saveCenters(_recentCenters);
+  }
+}
