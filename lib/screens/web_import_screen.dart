@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/source_directory.dart';
 import '../data/taiwan_regions.dart';
 import '../models/place.dart';
 import '../models/web_import.dart';
@@ -67,6 +68,22 @@ class _WebImportScreenState extends State<WebImportScreen> {
     super.dispose();
   }
 
+
+  Future<void> _pickSourceFromDirectory() async {
+    final entry = await showModalBottomSheet<SourceEntry>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => const _SourceDirectoryPicker(),
+    );
+    if (entry == null || !mounted) return;
+    setState(() {
+      _creatorController.text = entry.searchName;
+      _sourceTypes.add(entry.type);
+      _message = '已選「${entry.name}」，來源類型自動勾選「${entry.type}」，按開始收集即可。';
+    });
+  }
+
   Future<void> _collect() async {
     if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
       setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
@@ -95,6 +112,9 @@ class _WebImportScreenState extends State<WebImportScreen> {
           count: _count,
         ),
         apiKey: _apiKeyController.text,
+        onProgress: (message) {
+          if (mounted) setState(() => _message = message);
+        },
       );
       if (!mounted) return;
       setState(() {
@@ -102,9 +122,11 @@ class _WebImportScreenState extends State<WebImportScreen> {
         _checked
           ..clear()
           ..addAll(List.generate(candidates.length, (i) => i));
+        final note = widget.service.lastCollectNote;
         _message = candidates.isEmpty
             ? '沒有收集到符合條件的公開介紹，換個縣市或名稱再試。'
-            : '收集到 ${candidates.length} 間候選，勾選後加入收藏。';
+            : '收集到 ${candidates.length} 間候選，勾選後加入收藏。'
+                  '${note == null ? '' : '\n$note'}';
       });
     } on WebImportNotConfiguredException catch (e) {
       if (mounted) setState(() => _message = e.message);
@@ -292,12 +314,28 @@ class _WebImportScreenState extends State<WebImportScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                TextField(
-                  controller: _creatorController,
-                  decoration: const InputDecoration(
-                    labelText: '指定網紅／網站／YouTuber 名稱',
-                    hintText: '填了就只收集他介紹過的店家（記得勾對應來源類型）',
-                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _creatorController,
+                        decoration: const InputDecoration(
+                          labelText: '指定網紅／網站／YouTuber 名稱',
+                          hintText: '填了就只收集他介紹過的店家，也可以從名單選',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: OutlinedButton.icon(
+                        onPressed: _pickSourceFromDirectory,
+                        icon: const Icon(Icons.list_alt_outlined),
+                        label: const Text('從名單選'),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -510,6 +548,114 @@ class _WebImportScreenState extends State<WebImportScreen> {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// 來源名單選擇器：可搜尋、依類型/擅長分類篩選，點選回傳該來源。
+class _SourceDirectoryPicker extends StatefulWidget {
+  const _SourceDirectoryPicker();
+
+  @override
+  State<_SourceDirectoryPicker> createState() => _SourceDirectoryPickerState();
+}
+
+class _SourceDirectoryPickerState extends State<_SourceDirectoryPicker> {
+  String _keyword = '';
+  String _type = '全部';
+  String _category = '全部';
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = filterSourceDirectory(
+      keyword: _keyword,
+      type: _type,
+      category: _category,
+    );
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.85,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '從名單選來源（共 ${kSourceDirectory.length} 個）',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  const Text('台灣美食/景點分享的網紅、YouTuber、網站與粉專，點一個就自動填好名稱。'),
+                  const SizedBox(height: 12),
+                  TextField(
+                    decoration: const InputDecoration(
+                      labelText: '搜尋名稱、地區或關鍵字',
+                      prefixIcon: Icon(Icons.search),
+                      isDense: true,
+                    ),
+                    onChanged: (value) => setState(() => _keyword = value),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final t in ['全部', ...kWebSourceTypes])
+                        ChoiceChip(
+                          label: Text(t),
+                          selected: _type == t,
+                          onSelected: (_) => setState(() => _type = t),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final c in ['全部', ...kSourceDirectoryCategories])
+                        ChoiceChip(
+                          label: Text(c == '全部' ? '全部擅長' : c),
+                          selected: _category == c,
+                          onSelected: (_) => setState(() => _category = c),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: entries.isEmpty
+                  ? const Center(child: Text('沒有符合的來源，換個關鍵字或篩選試試。'))
+                  : ListView.separated(
+                      itemCount: entries.length,
+                      separatorBuilder: (context, index) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final e = entries[index];
+                        return ListTile(
+                          leading: CircleAvatar(
+                            child: Icon(switch (e.type) {
+                              'YouTube' => Icons.play_circle_outline,
+                              'Instagram' => Icons.camera_alt_outlined,
+                              'Facebook' => Icons.thumb_up_outlined,
+                              _ => Icons.language_outlined,
+                            }),
+                          ),
+                          title: Text(e.name),
+                          subtitle: Text(
+                            '${e.type}・擅長${e.category}・${e.region}\n${e.intro}',
+                          ),
+                          isThreeLine: true,
+                          onTap: () => Navigator.of(context).pop(e),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

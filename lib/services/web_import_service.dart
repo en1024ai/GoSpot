@@ -34,7 +34,11 @@ abstract class WebImportService {
   Future<List<WebImportCandidate>> collect(
     WebImportRequest request, {
     String apiKey = '',
+    void Function(String message)? onProgress,
   });
+
+  /// 最近一次收集的補充說明（例如自動放寬了搜尋條件），沒有則 null
+  String? get lastCollectNote => null;
 }
 
 /// 用 Gemini API + Google Search grounding 收集公開介紹。
@@ -57,10 +61,15 @@ class GeminiWebImportService implements WebImportService {
   final String model;
 
   @override
+  String? get lastCollectNote => null;
+
+  @override
   Future<List<WebImportCandidate>> collect(
     WebImportRequest request, {
     String apiKey = '',
+    void Function(String message)? onProgress,
   }) async {
+    onProgress?.call('AI 模式搜尋中，約需 30 秒到 2 分鐘，請不要關閉 App…');
     final key = apiKey.trim();
     if (key.isEmpty) {
       throw const WebImportNotConfiguredException(
@@ -447,9 +456,13 @@ class HttpWebImportService implements WebImportService {
   final http.Client _client;
 
   @override
+  String? get lastCollectNote => null;
+
+  @override
   Future<List<WebImportCandidate>> collect(
     WebImportRequest request, {
     String apiKey = '',
+    void Function(String message)? onProgress,
   }) async {
     final uri = Uri.tryParse(endpoint);
     if (uri == null || !uri.hasScheme) {
@@ -545,33 +558,72 @@ class FreeSearchWebImportService implements WebImportService {
     'Accept-Language': 'zh-TW,zh;q=0.9',
   };
 
+  String? _lastCollectNote;
+
+  @override
+  String? get lastCollectNote => _lastCollectNote;
+
   @override
   Future<List<WebImportCandidate>> collect(
     WebImportRequest request, {
     String apiKey = '',
+    void Function(String message)? onProgress,
   }) async {
-    final queries = buildFreeSearchQueries(request);
-    final all = <FreeSearchResult>[];
+    _lastCollectNote = null;
+    final levels = buildFreeSearchQueryLevels(request);
+    final accumulated = <WebImportCandidate>[];
+    final seenUrls = <String>{};
     var anySourceResponded = false;
     var networkFailed = false;
-    for (final query in queries) {
-      for (final source in _sources) {
-        try {
-          final results = await source(query);
-          anySourceResponded = true;
-          if (results.isNotEmpty) {
-            all.addAll(results);
-            break; // 這個查詢有結果就不用再試其他來源
+    var sawAnyResult = false;
+    final relaxedLabels = <String>[];
+
+    for (var levelIndex = 0; levelIndex < levels.length; levelIndex++) {
+      final level = levels[levelIndex];
+      if (accumulated.length >= request.count) break;
+      onProgress?.call(
+        levelIndex == 0
+            ? '免申請模式搜尋中（${level.label}），約需 10 到 60 秒，請不要關閉 App…'
+            : '符合的還不夠，自動放寬條件再搜（${level.label}）…',
+      );
+      var levelAdded = 0;
+      for (final query in level.queries) {
+        if (accumulated.length >= request.count) break;
+        for (final source in _sources) {
+          List<FreeSearchResult> results;
+          try {
+            results = await source(query);
+            anySourceResponded = true;
+          } on SocketException {
+            networkFailed = true;
+            continue;
+          } catch (_) {
+            continue; // 來源被擋／格式不符：換下一個來源
           }
-        } on SocketException {
-          networkFailed = true;
-        } catch (_) {
-          // 來源被擋／格式不符：換下一個來源
+          if (results.isEmpty) continue;
+          sawAnyResult = true;
+          final expanded = await _expandListPages(results, request);
+          final batch = candidatesFromSearchResults(expanded, request);
+          var addedHere = 0;
+          for (final c in batch) {
+            final key = c.sourceUrl.replaceAll(RegExp(r'/$'), '').toLowerCase();
+            if (seenUrls.add(key)) {
+              accumulated.add(c);
+              addedHere++;
+              levelAdded++;
+            }
+          }
+          // 這個來源有產出候選就不用再試其他來源（省流量、避免被擋）；
+          // 若有結果但全被過濾，繼續換來源找。
+          if (addedHere > 0) break;
         }
       }
-      if (all.length >= request.count * 3) break;
+      if (levelIndex > 0 && levelAdded > 0) {
+        relaxedLabels.add(level.label);
+      }
     }
-    if (all.isEmpty) {
+
+    if (accumulated.isEmpty) {
       if (networkFailed && !anySourceResponded) {
         throw const WebImportException('連不上網路，請確認手機有網路（Wi-Fi 或行動數據）後再試。');
       }
@@ -581,30 +633,78 @@ class FreeSearchWebImportService implements WebImportService {
           '請等幾分鐘再試，或換個關鍵字；也可以在下方「AI 精準收集（選填）」填 API key 改用 AI 收集。',
         );
       }
-      throw const WebImportException(
-        '這次沒有搜尋到符合條件的公開介紹（找不到就不會硬湊）。'
-        '可以換主題關鍵字、放寬縣市，或確認指定名稱的寫法再試；'
-        'Facebook／Instagram 只找得到公開貼文，找不到是正常的。',
+      throw WebImportException(
+        sawAnyResult
+            ? '搜尋有結果，但過濾後沒有符合條件的單店介紹（多半是清單文章、其他地區或別人的介紹）。'
+                  '已自動放寬條件重試仍找不到；可以換主題關鍵字、放寬縣市，或確認指定名稱的寫法再試。'
+            : '這次沒有搜尋到符合條件的公開介紹（找不到就不會硬湊）。'
+                  '已自動放寬條件重試仍找不到；可以換主題關鍵字、放寬縣市，或確認指定名稱的寫法再試。'
+                  'Facebook／Instagram 只找得到公開貼文，找不到是正常的。',
       );
     }
-    var candidates = candidatesFromSearchResults(all, request);
+    if (relaxedLabels.isNotEmpty) {
+      _lastCollectNote =
+          '原本條件找到的不足，已自動放寬搜尋（${relaxedLabels.join('、')}），'
+          '候選可能包含該來源其他相關介紹，勾選前請確認。';
+    }
+    onProgress?.call('找到 ${accumulated.length} 間候選，正在補地址…');
+    var candidates = accumulated;
     if (fetchPages) {
       candidates = await _fillAddresses(candidates, request);
     }
     if (candidates.isEmpty) {
       throw const WebImportException(
-        '搜尋有結果，但沒有符合條件的單店介紹（多半是清單文章或地區不符，已自動過濾）。'
-        '可以換主題關鍵字、放寬縣市，或指定網紅／網站名稱再試。',
+        '搜尋有結果，但補地址後發現地區不符，已自動過濾。'
+        '可以放寬縣市，或換主題關鍵字再試。',
       );
     }
     return candidates.take(request.count).toList();
   }
 
+  /// 彙整／分類頁不是單店，但裡面常列了該來源的單店文章：
+  /// 開啟公開彙整頁，把裡面的文章連結展開成搜尋結果再篩選。
+  Future<List<FreeSearchResult>> _expandListPages(
+    List<FreeSearchResult> results,
+    WebImportRequest request,
+  ) async {
+    if (!fetchPages) return results;
+    final expanded = <FreeSearchResult>[...results];
+    var fetched = 0;
+    for (final r in results) {
+      if (fetched >= 2) break;
+      final uri = Uri.tryParse(r.url);
+      if (uri == null || !_looksLikeListPage(r.title, uri)) continue;
+      if (_sourceTypeForHost(uri.host) != '網頁/部落格') continue;
+      fetched++;
+      try {
+        final body = await _get(uri, seconds: 10);
+        final creator = request.creatorName.trim();
+        final parentMatchesCreator =
+            creator.isNotEmpty &&
+            _creatorMatches('${r.title} ${r.snippet} ${r.siteName}', creator);
+        expanded.addAll(
+          parseListPageLinks(
+            body,
+            r.url,
+            siteName: r.siteName.isNotEmpty
+                ? r.siteName
+                : (parentMatchesCreator ? creator : ''),
+          ),
+        );
+      } catch (_) {
+        // 彙整頁開不了就略過
+      }
+    }
+    return expanded;
+  }
+
   List<Future<List<FreeSearchResult>> Function(String)> get _sources => [
     _brave,
-    _bingRss,
     _duckDuckGoHtml,
     _duckDuckGoLite,
+    _bingHtml,
+    _bingRss,
+    _mojeek,
   ];
 
   Future<String> _get(Uri uri, {int seconds = 15}) async {
@@ -662,6 +762,21 @@ class FreeSearchWebImportService implements WebImportService {
       throw const WebImportException('blocked');
     }
     return parseDuckDuckGoResults(body);
+  }
+
+  Future<List<FreeSearchResult>> _bingHtml(String query) async {
+    final uri = Uri.https('www.bing.com', '/search', {
+      'q': query,
+      'cc': 'TW',
+      'setlang': 'zh-TW',
+      'mkt': 'zh-TW',
+    });
+    return parseBingHtmlResults(await _get(uri));
+  }
+
+  Future<List<FreeSearchResult>> _mojeek(String query) async {
+    final uri = Uri.https('www.mojeek.com', '/search', {'q': query});
+    return parseMojeekResults(await _get(uri));
   }
 
   /// 對沒有地址的網頁／部落格候選，開啟公開頁面補抓台灣地址。
@@ -724,32 +839,84 @@ class FreeSearchWebImportService implements WebImportService {
   }
 }
 
-/// 依條件組免申請搜尋查詢（純函式，方便測試）
-List<String> buildFreeSearchQueries(WebImportRequest request) {
+/// 一層免申請搜尋查詢：label 說明這層條件，queries 為實際查詢字串
+class FreeSearchQueryLevel {
+  final String label;
+  final List<String> queries;
+  const FreeSearchQueryLevel(this.label, this.queries);
+}
+
+/// 依條件組免申請搜尋查詢階梯（純函式，方便測試）
+///
+/// 第一層用完整條件；找不到或不足時自動放寬：
+/// 拿掉分類詞 → 只留指定名稱＋關鍵字 → 指定名稱＋縣市 → 只留指定名稱。
+/// 查詢不加引號（引號＋縣市＋關鍵字全 AND 太嚴，常搜不到），
+/// 指定名稱改在結果篩選時把關。
+List<FreeSearchQueryLevel> buildFreeSearchQueryLevels(
+  WebImportRequest request,
+) {
   final creator = request.creatorName.trim();
   final keyword = request.keyword.trim();
   final categoryWord = switch (request.category) {
-    '美食' => '美食推薦',
-    '咖啡' => '咖啡店推薦',
-    '景點' => '景點推薦',
-    '其他' => '推薦',
-    _ => '美食景點推薦',
+    '美食' => '美食',
+    '咖啡' => '咖啡',
+    '景點' => '景點',
+    '其他' => '',
+    _ => '',
   };
-  final base = [
-    if (creator.isNotEmpty) '"$creator"',
-    if (request.county.isNotEmpty) request.county,
-    if (request.district.isNotEmpty) request.district,
-    if (keyword.isNotEmpty) keyword,
-    categoryWord,
-  ].join(' ');
-  final types = request.sourceTypes;
-  final queries = <String>[];
-  if (types.isEmpty || types.contains('網頁/部落格')) queries.add(base);
-  if (types.contains('Facebook')) queries.add('$base site:facebook.com');
-  if (types.contains('Instagram')) queries.add('$base site:instagram.com');
-  if (types.contains('YouTube')) queries.add('$base site:youtube.com');
-  return queries.isEmpty ? [base] : queries;
+  String join(List<String> parts) =>
+      parts.where((e) => e.isNotEmpty).join(' ');
+  final bases = <(String, String)>[
+    (
+      '完整條件',
+      join([
+        creator,
+        request.county,
+        request.district,
+        keyword,
+        categoryWord,
+      ]),
+    ),
+    if (categoryWord.isNotEmpty)
+      (
+        '拿掉分類詞',
+        join([creator, request.county, request.district, keyword]),
+      ),
+    if (creator.isNotEmpty && keyword.isNotEmpty)
+      ('只用名稱＋關鍵字', join([creator, keyword])),
+    if (creator.isNotEmpty && request.county.isNotEmpty)
+      ('只用名稱＋縣市', join([creator, request.county, categoryWord])),
+    if (creator.isNotEmpty) ('只用指定名稱', creator),
+    if (creator.isEmpty && keyword.isNotEmpty)
+      ('只用縣市＋關鍵字', join([request.county, keyword])),
+  ];
+  final seen = <String>{};
+  final levels = <FreeSearchQueryLevel>[];
+  for (final (label, base) in bases) {
+    if (base.isEmpty || !seen.add(base)) continue;
+    final types = request.sourceTypes;
+    final queries = <String>[];
+    if (types.isEmpty || types.contains('網頁/部落格')) queries.add(base);
+    // 社群 site: 查詢只在前兩層跑，避免請求太多被搜尋來源擋
+    if (levels.length < 2) {
+      if (types.contains('Facebook')) {
+        queries.add('$base site:facebook.com');
+      }
+      if (types.contains('Instagram')) {
+        queries.add('$base site:instagram.com');
+      }
+      if (types.contains('YouTube')) queries.add('$base site:youtube.com');
+    }
+    levels.add(
+      FreeSearchQueryLevel(label, queries.isEmpty ? [base] : queries),
+    );
+  }
+  return levels;
 }
+
+/// 第一層查詢（相容舊呼叫與測試）
+List<String> buildFreeSearchQueries(WebImportRequest request) =>
+    buildFreeSearchQueryLevels(request).first.queries;
 
 String _stripTags(String html) {
   var text = html
@@ -891,6 +1058,110 @@ List<FreeSearchResult> parseDuckDuckGoResults(String html) {
   return results;
 }
 
+/// 解析 Bing 搜尋 HTML 結果（純函式，方便測試）
+List<FreeSearchResult> parseBingHtmlResults(String html) {
+  final results = <FreeSearchResult>[];
+  for (final block in RegExp(
+    r'<li class="b_algo"[\s\S]*?</li>',
+  ).allMatches(html).map((m) => m.group(0)!)) {
+    final link = RegExp(
+      r'<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>',
+    ).firstMatch(block);
+    if (link == null) continue;
+    var url = _decodeEntities(link.group(1)!);
+    // Bing 轉址連結帶 u= 參數（base64url），還原真實網址
+    final u = RegExp(r'[?&]u=a1([^&]+)').firstMatch(url);
+    if (u != null) {
+      try {
+        var encoded = Uri.decodeComponent(u.group(1)!);
+        encoded = encoded.padRight(
+          encoded.length + (4 - encoded.length % 4) % 4,
+          '=',
+        );
+        url = utf8.decode(base64Url.decode(encoded));
+      } catch (_) {}
+    }
+    final title = _stripTags(link.group(2)!);
+    if (title.isEmpty || !url.startsWith('http')) continue;
+    final snippet = RegExp(r'<p[^>]*>([\s\S]*?)</p>').firstMatch(block);
+    results.add(
+      FreeSearchResult(
+        title: title,
+        url: url,
+        snippet: _stripTags(snippet?.group(1) ?? ''),
+      ),
+    );
+  }
+  return results;
+}
+
+/// 解析 Mojeek 搜尋 HTML 結果（純函式，方便測試）
+List<FreeSearchResult> parseMojeekResults(String html) {
+  final results = <FreeSearchResult>[];
+  for (final block in RegExp(
+    r'<li[\s\S]*?</li>',
+  ).allMatches(html).map((m) => m.group(0)!)) {
+    final link = RegExp(
+      r'<a[^>]+class="[^"]*title[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>',
+    ).firstMatch(block);
+    if (link == null) continue;
+    final url = _decodeEntities(link.group(1)!);
+    final title = _stripTags(link.group(2)!);
+    if (title.isEmpty || !url.startsWith('http')) continue;
+    final snippet = RegExp(
+      r'<p class="s"[^>]*>([\s\S]*?)</p>',
+    ).firstMatch(block);
+    results.add(
+      FreeSearchResult(
+        title: title,
+        url: url,
+        snippet: _stripTags(snippet?.group(1) ?? ''),
+      ),
+    );
+  }
+  return results;
+}
+
+/// 從彙整／分類頁抽出同站文章連結（純函式，方便測試）
+///
+/// 只取同網域、標題夠長、不是彙整／分類／標籤／分頁的連結，
+/// 讓彙整頁裡列的單店文章也能變成候選。
+List<FreeSearchResult> parseListPageLinks(
+  String html,
+  String baseUrl, {
+  String siteName = '',
+}) {
+  final base = Uri.tryParse(baseUrl);
+  if (base == null) return [];
+  final results = <FreeSearchResult>[];
+  final seen = <String>{};
+  for (final m in RegExp(
+    r'<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>',
+  ).allMatches(html)) {
+    final href = _decodeEntities(m.group(1)!).trim();
+    final title = _stripTags(m.group(2)!);
+    if (title.length < 6) continue;
+    if (RegExp(r'繼續閱讀|閱讀更多|上一頁|下一頁|上一篇|下一篇|首頁|登入|RSS|精選\d+間|\d+間.*(名單|推薦)|推薦\s*\d+間').hasMatch(title)) continue;
+    final uri = base.resolve(href);
+    if (uri.host != base.host) continue;
+    if (_looksLikeListPage(title, uri)) continue;
+    final path = uri.path.toLowerCase();
+    if (path == '/' ||
+        path.contains('/author/') ||
+        path.contains('/page/') ||
+        path.contains('/feed')) {
+      continue;
+    }
+    final url = uri.toString();
+    if (!seen.add(url.replaceAll(RegExp(r'/$'), '').toLowerCase())) continue;
+    results.add(
+      FreeSearchResult(title: title, url: url, siteName: siteName),
+    );
+    if (results.length >= 20) break;
+  }
+  return results;
+}
+
 final _taiwanAddressPattern = RegExp(
   r'(?:\d{3,5}\s*)?'
   r'([\u4e00-\u9fff]{2,3}[縣市])'
@@ -943,6 +1214,19 @@ bool _looksLikeListPage(String title, Uri uri) {
   return false;
 }
 
+/// 指定名稱比對：全文含完整名稱，或含名稱前段（如「虎麗笑嗨嗨」→「虎麗」，
+/// 標題常只寫簡稱）；英文名稱不分大小寫。
+bool _creatorMatches(String text, String creator) {
+  final normalizedText = _normalize(text);
+  final normalizedCreator = _normalize(creator);
+  if (normalizedCreator.isEmpty) return true;
+  if (normalizedText.contains(normalizedCreator)) return true;
+  if (normalizedCreator.length >= 4) {
+    return normalizedText.contains(normalizedCreator.substring(0, 2));
+  }
+  return false;
+}
+
 /// 把搜尋結果轉成候選並依條件篩選（純函式，方便測試）
 ///
 /// - 指定名稱時只保留標題／摘要／來源含該名稱的結果
@@ -965,8 +1249,8 @@ List<WebImportCandidate> candidatesFromSearchResults(
         !request.sourceTypes.contains(sourceType)) {
       continue;
     }
-    final text = '${r.title} ${r.snippet} ${r.siteName}';
-    if (creator.isNotEmpty && !_normalize(text).contains(_normalize(creator))) {
+    final text = '${r.title} ${r.snippet} ${r.siteName} ${r.url}';
+    if (creator.isNotEmpty && !_creatorMatches(text, creator)) {
       continue;
     }
     if (_looksLikeListPage(r.title, uri)) continue;
@@ -992,24 +1276,27 @@ List<WebImportCandidate> candidatesFromSearchResults(
       county = RegExp(r'(.+?[市縣])').firstMatch(address)?.group(1) ?? '';
       district = RegExp(r'[市縣](.+?[區鄉鎮市])').firstMatch(address)?.group(1) ?? '';
     }
+    // 縣市／地區軟性判斷：地址明確是別的縣市才丟棄；
+    // 標題摘要沒提縣市不代表不在該縣市（例如只寫「駁二」），
+    // 先保留、縣市留白，補抓地址時再確認。
     if (request.county.isNotEmpty) {
       final shortCounty = request.county.replaceAll(RegExp(r'[市縣]$'), '');
       if (county.isNotEmpty && county != request.county) continue;
-      if (county.isEmpty && !text.contains(shortCounty)) continue;
-      county = request.county;
+      if (county.isEmpty && text.contains(shortCounty)) {
+        county = request.county;
+      }
     }
     if (request.district.isNotEmpty) {
       if (district.isNotEmpty && district != request.district) continue;
-      if (district.isEmpty && !text.contains(request.district)) continue;
-      district = request.district;
+      if (district.isEmpty && text.contains(request.district)) {
+        district = request.district;
+      }
     }
-    final category = _inferCategory(text, request.category);
-    if (request.category.isNotEmpty &&
-        request.category != '其他' &&
-        category != request.category &&
-        (category == '咖啡' || category == '景點')) {
-      continue;
-    }
+    // 分類推斷不誤殺：使用者選了分類就用該分類
+    // （咖哩咖啡店同時是美食，不該因標題有「咖啡」被丟掉）
+    final category = request.category.isNotEmpty
+        ? request.category
+        : _inferCategory(text, request.category);
     final normalizedUrl = r.url.replaceAll(RegExp(r'/$'), '').toLowerCase();
     if (!seenUrls.add(normalizedUrl)) continue;
     final nameAddressKey = '${_normalize(name)}|${_normalize(address)}';
@@ -1030,7 +1317,7 @@ List<WebImportCandidate> candidatesFromSearchResults(
     candidates.add(
       WebImportCandidate(
         name: name,
-        category: request.category.isNotEmpty ? category : category,
+        category: category,
         county: county,
         district: district,
         address: address,
@@ -1055,13 +1342,17 @@ class SmartWebImportService implements WebImportService {
   final GeminiWebImportService _gemini;
 
   @override
+  String? get lastCollectNote => _free.lastCollectNote;
+
+  @override
   Future<List<WebImportCandidate>> collect(
     WebImportRequest request, {
     String apiKey = '',
+    void Function(String message)? onProgress,
   }) {
     if (apiKey.trim().isNotEmpty) {
-      return _gemini.collect(request, apiKey: apiKey);
+      return _gemini.collect(request, apiKey: apiKey, onProgress: onProgress);
     }
-    return _free.collect(request);
+    return _free.collect(request, onProgress: onProgress);
   }
 }

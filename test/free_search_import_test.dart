@@ -16,7 +16,7 @@ void main() {
           creatorName: '虎麗笑嗨嗨',
         ),
       );
-      expect(queries, ['"虎麗笑嗨嗨" 高雄市 美食推薦']);
+      expect(queries, ['虎麗笑嗨嗨 高雄市 美食']);
     });
 
     test('社群來源加 site 限定', () {
