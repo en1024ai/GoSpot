@@ -63,11 +63,12 @@ class GeocodingService implements CoordinateGeocoder {
             );
           }
         }
+        // 僅在伺服器正常回應 (HTTP 200) 時快取結果，避免網路逾時被永久快取為 null
+        _cache[text] = result;
       }
     } catch (_) {
       result = null;
     }
-    _cache[text] = result;
     return result;
   }
 }
@@ -90,7 +91,10 @@ String simplifyTaiwanAddress(String address) {
   text = text.replaceAll(RegExp(r'(地下)?[0-9]+樓.*$'), '');
   text = text.replaceAll(RegExp(r'號之[0-9]+'), '號');
   text = text.replaceAll(RegExp(r'之[0-9]+號'), '號');
-  text = text.replaceAll(RegExp(r'([縣市][\u4e00-\u9fff]{1,4}[區鄉鎮市])[\u4e00-\u9fff]{1,4}里'), r'$1');
+  text = text.replaceAllMapped(
+    RegExp(r'([縣市][\u4e00-\u9fff]{1,4}[區鄉鎮市])[\u4e00-\u9fff]{1,4}里'),
+    (m) => m.group(1)!,
+  );
   return text.replaceAll(RegExp(r'\s+'), '').trim();
 }
 
