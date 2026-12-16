@@ -16,8 +16,8 @@ void main() {
           creatorName: '虎麗笑嗨嗨',
         ),
       );
-      expect(queries.first, '虎麗笑嗨嗨 高雄市 美食 食記 評論 地址');
-      expect(queries, contains('虎麗笑嗨嗨 高雄市 美食'));
+      expect(queries.first, '虎麗笑嗨嗨 高雄市 美食');
+      expect(queries, contains('虎麗笑嗨嗨 高雄市 美食 食記'));
     });
 
     test('社群來源加 site 限定', () {

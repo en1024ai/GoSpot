@@ -370,11 +370,12 @@ List<WebImportCandidate> parseGeminiCandidates(
         candidate.district != request.district) {
       continue;
     }
-    // 地點性把關：非地點內容、或沒有地址也沒有縣市地區的，一律不收
-    if (isNonPlaceText('${candidate.name} ${candidate.notes}')) continue;
+    // 地點性把關：名稱本身是非地點內容才丟（備註提到優惠不誤殺）；
+    // 沒有地址時至少要有縣市或地區可對應地點。
+    if (isNonPlaceText(candidate.name)) continue;
     if (candidate.address.trim().isEmpty &&
-        (candidate.county.trim().isEmpty ||
-            candidate.district.trim().isEmpty)) {
+        candidate.county.trim().isEmpty &&
+        candidate.district.trim().isEmpty) {
       continue;
     }
     final dedupeKey =
@@ -591,6 +592,7 @@ class FreeSearchWebImportService implements WebImportService {
     var networkFailed = false;
     var sawAnyResult = false;
     final relaxedLabels = <String>[];
+    final seenResults = <FreeSearchResult>[];
 
     for (var levelIndex = 0; levelIndex < levels.length; levelIndex++) {
       final level = levels[levelIndex];
@@ -617,6 +619,7 @@ class FreeSearchWebImportService implements WebImportService {
           if (results.isEmpty) continue;
           sawAnyResult = true;
           final expanded = await _expandListPages(results, request);
+          if (seenResults.length < 200) seenResults.addAll(expanded);
           final batch = candidatesFromSearchResults(expanded, request);
           var addedHere = 0;
           for (final c in batch) {
@@ -637,6 +640,25 @@ class FreeSearchWebImportService implements WebImportService {
       }
     }
 
+    if (accumulated.isEmpty && sawAnyResult && seenResults.isNotEmpty) {
+      // 全被地點性過濾丟光時，自動放寬一層重試：
+      // 不再要求地點詞，但非地點標題（新聞/優惠/彙整等）仍擋下。
+      onProgress?.call('嚴格篩選後沒有候選，自動放寬地點條件再整理一次…');
+      final retry = candidatesFromSearchResults(
+        seenResults,
+        request,
+        relaxedPlaceFilter: true,
+      );
+      final seenRetry = <String>{};
+      for (final c in retry) {
+        final key = c.sourceUrl.replaceAll(RegExp(r'/$'), '').toLowerCase();
+        if (seenRetry.add(key)) accumulated.add(c);
+        if (accumulated.length >= request.count) break;
+      }
+      if (accumulated.isNotEmpty) {
+        relaxedLabels.add('放寬地點篩選');
+      }
+    }
     if (accumulated.isEmpty) {
       if (networkFailed && !anySourceResponded) {
         throw const WebImportException('連不上網路，請確認手機有網路（Wi-Fi 或行動數據）後再試。');
@@ -649,8 +671,8 @@ class FreeSearchWebImportService implements WebImportService {
       }
       throw WebImportException(
         sawAnyResult
-            ? '搜尋有結果，但過濾後沒有符合條件的單店介紹（多半是清單文章、其他地區或別人的介紹）。'
-                  '已自動放寬條件重試仍找不到；可以換主題關鍵字、放寬縣市，或確認指定名稱的寫法再試。'
+            ? '搜尋有結果，但整理後沒有符合條件的單店介紹（結果多半是清單文章、其他地區、別人的介紹，或標題看不出地點）。'
+                  '已自動放寬查詢與地點篩選重試仍找不到；建議拿掉主題關鍵字、放寬縣市（或選不限縣市）、確認指定名稱寫法，或只勾網頁/部落格再試。'
             : '這次沒有搜尋到符合條件的公開介紹（找不到就不會硬湊）。'
                   '已自動放寬條件重試仍找不到；可以換主題關鍵字、放寬縣市，或確認指定名稱的寫法再試。'
                   'Facebook／Instagram 只找得到公開貼文，找不到是正常的。',
@@ -700,9 +722,9 @@ class FreeSearchWebImportService implements WebImportService {
           parseListPageLinks(
             body,
             r.url,
-            siteName: r.siteName.isNotEmpty
-                ? r.siteName
-                : (parentMatchesCreator ? creator : ''),
+            // 彙整頁本身符合指定來源時，展開的單店文章要標該來源，
+            // 否則標題沒寫網紅名會被指定名稱篩選全丟掉。
+            siteName: parentMatchesCreator ? creator : r.siteName,
           ),
         );
       } catch (_) {
@@ -812,12 +834,17 @@ class FreeSearchWebImportService implements WebImportService {
           final pageText = _stripTags(body);
           final address = extractTaiwanAddress(pageText);
           if (address.isNotEmpty) {
-            candidate = _withAddress(candidate, address);
-          } else if (!hasPlaceSignal(pageText) &&
-              !hasPlaceSignal('${candidate.name} ${candidate.notes}')) {
-            // 開頁確認不是地點介紹（無地址、無營業/位置資訊）：不列入
-            continue;
+            final extractedCounty =
+                RegExp(r'(.+?[市縣])').firstMatch(address)?.group(1) ?? '';
+            // 頁尾/側欄常有別的地址；與候選已知縣市不符時不採用，
+            // 也不要因此把真店家丟掉。
+            if (candidate.county.isEmpty ||
+                extractedCounty.isEmpty ||
+                extractedCounty == candidate.county) {
+              candidate = _withAddress(candidate, address);
+            }
           }
+          // 補不到地址就留白保留候選（已通過地點性把關），不二次誤殺。
         } catch (_) {
           // 開不了就留白，不影響其他候選
         }
@@ -918,8 +945,10 @@ List<FreeSearchQueryLevel> buildFreeSearchQueryLevels(
     // 查詢加入地點詞彙，優先找店家評論/食記/景點介紹與地址，
     // 減少新聞、公告、優惠等不是地點的結果；放寬層級也保留地點詞。
     if (types.isEmpty || types.contains('網頁/部落格')) {
-      queries.add('$base 食記 評論 地址');
+      // 先用原條件（召回最高）；地點詞只加一個，
+      // 「食記 評論 地址」三詞全 AND 會把真店家也搜不到。
       queries.add(base);
+      queries.add('$base 食記');
     }
     // 社群 site: 查詢只在前兩層跑，避免請求太多被搜尋來源擋
     if (levels.length < 2) {
@@ -1001,6 +1030,15 @@ List<FreeSearchResult> parseBraveResults(String html) {
         url = url.replaceFirst('https', 'https://');
       }
       if (!url.startsWith('http')) url = 'https://$url';
+    }
+    // cite 網址常被截斷（只剩分類路徑），優先用結果連結的真實 href
+    final href = RegExp(r'<a[^>]+href="(https?://[^"]+)"')
+        .firstMatch(block)
+        ?.group(1);
+    if (href != null &&
+        !href.contains('search.brave.com') &&
+        !href.contains('brave.com/')) {
+      url = _decodeEntities(href);
     }
     if (url.isEmpty) continue;
     final snippetMatch = RegExp(
@@ -1259,8 +1297,9 @@ bool _creatorMatches(String text, String creator) {
 /// - 地址只用摘要中實際出現的，抓不到留白
 List<WebImportCandidate> candidatesFromSearchResults(
   List<FreeSearchResult> results,
-  WebImportRequest request,
-) {
+  WebImportRequest request, {
+  bool relaxedPlaceFilter = false,
+}) {
   final creator = request.creatorName.trim();
   final seenUrls = <String>{};
   final seenNameAddress = <String>{};
@@ -1280,7 +1319,14 @@ List<WebImportCandidate> candidatesFromSearchResults(
     if (_looksLikeListPage(r.title, uri)) continue;
     // 不是地點的結果（新聞/公告/優惠/徵才/菜單表/泛文）一律丟棄，
     // 放寬搜尋層級也不能放進來。
-    if (isNonPlaceText('${r.title} ${r.snippet}')) continue;
+    // 非地點把關：標題明顯非地點才直接丟；摘要偶然提到優惠/排行榜
+    // 不誤殺有地址或地點訊號的真店家。
+    if (isNonPlaceText(r.title)) continue;
+    if (isNonPlaceText(r.snippet) &&
+        extractTaiwanAddress('${r.title} ${r.snippet}').isEmpty &&
+        !hasPlaceSignal(r.title)) {
+      continue;
+    }
     if (creator.isNotEmpty && _normalize(r.title) == _normalize(creator)) {
       continue;
     }
@@ -1299,8 +1345,21 @@ List<WebImportCandidate> candidatesFromSearchResults(
     final address = extractTaiwanAddress('${r.title} ${r.snippet}');
     // 地點性把關：須有地址、明確地點訊號，或是彙整頁展開的單店文章；
     // 只有泛稱標題、看不出是哪個地點的，不列入候選。
+    // 指定來源且來源吻合的部落格文章，本身就是地點介紹的強訊號；
+    // 放寬重試時也不要求地點詞（非地點標題仍在上面擋下）。
+    // 指定來源文章還須帶關鍵字/地區/分類脈絡，避免日記泛文混入
+    final creatorArticle =
+        creator.isNotEmpty &&
+        _creatorMatches(text, creator) &&
+        ((request.keyword.trim().isNotEmpty &&
+                text.contains(request.keyword.trim())) ||
+            (request.district.isNotEmpty && text.contains(request.district)) ||
+            RegExp(r'美食|咖啡|景點|下午茶|老屋|巷弄|小吃|餐廳|好吃|推薦')
+                .hasMatch(text));
     if (address.isEmpty &&
         !r.fromListPage &&
+        !creatorArticle &&
+        !relaxedPlaceFilter &&
         !hasPlaceSignal('${r.title} ${r.snippet}')) {
       continue;
     }
@@ -1387,7 +1446,9 @@ bool hasPlaceSignal(String text) {
     r'食記|評論|評價|探店|必吃|必去|必訪|打卡|造訪|'
     r'餐廳|咖啡店|咖啡廳|小吃|料理|火鍋|拉麵|燒肉|甜點店|麵包店|麵店|拌麵|冰店|食堂|餐館|早餐店|飲料店|烘焙|'
     r'景點|公園|博物館|美術館|老街|夜市|市場|觀光工廠|步道|瀑布|'
-    r'海灘|湖畔|溫泉|寺廟|教堂|書店|選物店|餐酒館|居酒屋|茶館',
+    r'海灘|湖畔|溫泉|寺廟|教堂|書店|選物店|餐酒館|居酒屋|茶館|'
+    r'美食|好吃|推薦|開箱|人氣|排隊|新開幕|菜單|店家|景點介紹|旅遊|旅行|'
+    r'[路街道巷弄][0-9]+號|駁二|商圈|園區|碼頭|車站',
   ).hasMatch(text);
 }
 
