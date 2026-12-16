@@ -137,14 +137,15 @@ void main() {
       final autoAgain = await service.backfill(first.failedPlaces);
       expect(autoAgain.attempted, 0);
       expect(autoAgain.skippedAlreadyTried, 1);
-      expect(fake.queries.length, 1);
+      final queriesAfterFirst = fake.queries.length;
+      expect(queriesAfterFirst, greaterThan(1)); // 查詢階梯逐一試
 
       final manual = await service.backfill(first.failedPlaces, force: true);
       expect(manual.attempted, 1);
-      expect(fake.queries.length, 2);
+      expect(fake.queries.length, greaterThan(queriesAfterFirst));
     });
 
-    test('無地址不猜座標；單次上限與進度', () async {
+    test('無地址也無地區不猜座標；單次上限與進度', () async {
       final fake = FakeGeocoder({
         '地址A':
             const GeocodeResult(point: LatLng(22.6, 120.3), displayName: 'A'),
@@ -169,10 +170,10 @@ void main() {
       expect(result.remaining, 1);
       expect(result.skippedNoAddress, 1);
       expect(progress, ['0/1', '1/1']);
-      expect(result.summary, contains('沒有地址'));
+      expect(result.summary, contains('沒有地址也沒有地區'));
     });
 
-    test('needsAutoBackfill 只挑有地址、無座標、沒補過的', () {
+    test('needsAutoBackfill：舊版失敗會用新階梯重試，新版失敗不重查', () {
       expect(
         CoordinateBackfillService.needsAutoBackfill(place('1', address: '高雄市')),
         isTrue,
@@ -181,10 +182,11 @@ void main() {
         CoordinateBackfillService.needsAutoBackfill(place('2')),
         isFalse,
       );
+      // 舊版只查地址失敗（有時間、版本 0）：升版後自動再試
       expect(
         CoordinateBackfillService.needsAutoBackfill(
             place('3', address: '高雄市', coordinateLookupAt: DateTime(2026))),
-        isFalse,
+        isTrue,
       );
     });
   });

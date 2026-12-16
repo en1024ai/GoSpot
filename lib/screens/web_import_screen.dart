@@ -8,6 +8,7 @@ import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../services/storage_service.dart';
 import '../services/web_import_service.dart';
+import '../widgets/bottom_safe.dart';
 
 /// 網路匯入：依縣市／地區、來源類型、指定網紅／網站／YouTuber 名稱
 /// 收集公開介紹。預設免申請、免填 key，直接用公開搜尋收集；
@@ -70,6 +71,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
 
   Future<void> _pickSourceFromDirectory() async {
     final entry = await showModalBottomSheet<SourceEntry>(
+      useSafeArea: true,
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
@@ -180,15 +182,15 @@ class _WebImportScreenState extends State<WebImportScreen> {
         prepared.add(c);
         continue;
       }
-      if (c.address.trim().isEmpty) {
-        withoutCoordinates++;
-        prepared.add(c);
-        continue;
-      }
       if (mounted) {
-        setState(() => _message = '依地址補座標中 ${i + 1}/${selected.length}…');
+        setState(() => _message = '補座標中 ${i + 1}/${selected.length}…');
       }
-      final result = await _geocoding.geocode(c.address);
+      final outcome = await PlaceGeocoder(_geocoding).geocodePlace(
+        name: c.name,
+        address: c.address,
+        region: c.region,
+      );
+      final result = outcome.result;
       if (result != null) {
         geocoded++;
         prepared.add(
@@ -215,7 +217,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
         added == selected.length
             ? '已加入 $added 間收藏。'
             : '已加入 $added 間（其餘已收藏過，自動去重）。',
-        if (geocoded > 0) '其中 $geocoded 間已依地址補上座標，地圖可標示。',
+        if (geocoded > 0) '其中 $geocoded 間已補上座標，地圖可標示。',
         if (withoutCoordinates > 0)
           '$withoutCoordinates 間尚無座標（地址定位不到或沒有地址），'
               '可在收藏地圖按「補齊座標」重試，或編輯手動填座標。',
@@ -236,7 +238,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
     final visible = _visibleCandidateIndexes;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: scrollBottomPadding(context),
       children: [
         Card(
           child: Padding(

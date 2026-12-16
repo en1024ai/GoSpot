@@ -6,9 +6,11 @@ import '../services/location_service.dart';
 import '../services/place_repository.dart';
 import '../services/web_import_service.dart';
 import '../utils/distance.dart';
+import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/place_card.dart';
+import 'backup_screen.dart';
 import 'collection_map_screen.dart';
 import 'place_form_screen.dart';
 import 'radar_screen.dart';
@@ -126,7 +128,21 @@ class _HomeScreenState extends State<HomeScreen> {
         final filtered = _filter.apply(allPlaces);
 
         return Scaffold(
-          appBar: AppBar(title: const Text('踩點趣')),
+          appBar: AppBar(
+            title: const Text('踩點趣'),
+            actions: [
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (context) =>
+                        BackupScreen(repository: widget.repository),
+                  ),
+                ),
+                icon: const Icon(Icons.backup_outlined),
+                label: const Text('備份／還原'),
+              ),
+            ],
+          ),
           floatingActionButton: _tabIndex == 1 || _tabIndex == 3
               ? null
               : FloatingActionButton.extended(
@@ -134,7 +150,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: const Icon(Icons.add),
                   label: const Text('新增收藏'),
                 ),
-          bottomNavigationBar: NavigationBar(
+          bottomNavigationBar: SafeArea(
+            top: false,
+            child: NavigationBar(
             selectedIndex: _tabIndex,
             onDestinationSelected: (index) => setState(() => _tabIndex = index),
             destinations: const [
@@ -155,6 +173,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 label: '網路匯入',
               ),
             ],
+            ),
           ),
           body: !widget.repository.loaded
               ? const Center(child: CircularProgressIndicator())
@@ -216,7 +235,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: scrollBottomPadding(context, extra: 72),
       children: [
         Text(
           '你的口袋名單，走到哪跟到哪',
@@ -308,7 +327,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 12),
           ],
-        const SizedBox(height: 72),
       ],
     );
   }

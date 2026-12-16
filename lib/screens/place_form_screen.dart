@@ -6,6 +6,7 @@ import '../services/maps_import_service.dart';
 import '../services/place_repository.dart';
 import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
+import '../widgets/bottom_safe.dart';
 
 /// 新增／編輯收藏（整頁表單，上方取消／儲存）
 class PlaceFormScreen extends StatefulWidget {
@@ -149,11 +150,17 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       return;
     }
     setState(() => _saving = true);
-    final result = await _geocoding.geocode(query);
+    final outcome = await PlaceGeocoder(_geocoding).geocodePlace(
+      name: _nameController.text.trim(),
+      address: _addressController.text.trim(),
+      region: _regionController.text.trim(),
+      allowNameOnly: true,
+    );
     if (!mounted) return;
     setState(() => _saving = false);
+    final result = outcome.result;
     if (result == null) {
-      _showMessage('定位不到「$query」，座標留白，不猜測。');
+      _showMessage('定位不到「$query」：${outcome.failureReason}');
       return;
     }
     setState(() {
@@ -219,9 +226,16 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       longitude = null;
       coordinateLookupAt = null;
     }
-    if (latitude == null && address.isNotEmpty) {
-      // 有地址沒座標：儲存時自動補座標；定位不到留白並提示可手動填。
-      final result = await _geocoding.geocode(address);
+    if (latitude == null &&
+        (address.isNotEmpty || _regionController.text.trim().isNotEmpty)) {
+      // 沒座標：儲存時用查詢階梯自動補（地址→簡化地址→店名+地區）；
+      // 定位不到留白並提示可手動填。
+      final outcome = await PlaceGeocoder(_geocoding).geocodePlace(
+        name: _nameController.text.trim(),
+        address: address,
+        region: _regionController.text.trim(),
+      );
+      final result = outcome.result;
       coordinateLookupAt = DateTime.now();
       if (result != null) {
         latitude = result.point.latitude;
@@ -278,6 +292,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       latitude: latitude,
       longitude: longitude,
       coordinateLookupAt: coordinateLookupAt,
+      coordinateLookupVersion: coordinateLookupAt == null ? 0 : 2,
       visitCount: _visitCount,
       lastVisitedAt: lastVisitedAt,
       createdAt: widget.existing?.createdAt ?? now,
@@ -348,7 +363,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: scrollBottomPadding(context, base: 32),
           children: [
             Card(
               child: Padding(

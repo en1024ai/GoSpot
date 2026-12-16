@@ -8,6 +8,7 @@ import '../services/coordinate_backfill_service.dart';
 import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../utils/region_scope.dart';
+import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
 
 /// 分類對應的可愛圖標與顏色（圖標形狀不同，不只靠顏色區分）
@@ -177,7 +178,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     _autoBackfillDone = true;
     setState(() {
       _backfilling = true;
-      _backfillMessage = '正在依地址補座標（$needs 間）…';
+      _backfillMessage = '正在補座標（$needs 間，地址與店名都會試）…';
     });
     final service = CoordinateBackfillService(GeocodingService());
     final result = await service.backfill(
@@ -310,9 +311,11 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
   void _showNoCoordinateSheet(List<Place> noCoordinate) {
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + bottomSafeInset(sheetContext)),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -337,15 +340,44 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                   title: Text(place.name),
                   subtitle: Text(
                     place.address.trim().isNotEmpty
-                        ? '地址：${place.address}\n尚無座標，可補齊或編輯手動填座標'
-                        : '沒有地址也沒有座標，請編輯補地址或座標',
+                        ? '地址：${place.address}\n尚無座標，可用店名定位或編輯手動填座標'
+                        : '沒有地址也沒有座標，可用店名定位，或編輯補地址/地區/座標',
                   ),
                   isThreeLine: true,
-                  trailing: const Icon(Icons.edit_outlined),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    widget.onEdit(place);
-                  },
+                  trailing: Wrap(
+                    spacing: 4,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.pin_drop_outlined),
+                        tooltip: '用店名定位',
+                        onPressed: () async {
+                          final service = CoordinateBackfillService(
+                            GeocodingService(),
+                          );
+                          final outcome =
+                              await service.locateOneByName(place);
+                          await widget.repository
+                              .updateMany([outcome.place]);
+                          if (!sheetContext.mounted) return;
+                          Navigator.of(sheetContext).pop();
+                          if (mounted) {
+                            setState(() {
+                              _backfillMessage = outcome.message;
+                              _fittedSignature = '';
+                            });
+                          }
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined),
+                        tooltip: '編輯補地址或座標',
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          widget.onEdit(place);
+                        },
+                      ),
+                    ],
+                  ),
                 ),
             ],
           ),
@@ -442,13 +474,18 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                   visibleCount: visible.length,
                   totalCount: allPlaces.length,
                   noCoordinate: noCoordinate,
+                  hiddenWithCoordinates: allPlaces
+                      .where((p) =>
+                          p.hasCoordinates &&
+                          !visibleOnMap.any((v) => v.id == p.id))
+                      .length,
                 ),
         ),
         if (_backfillMessage != null && selected == null)
           Positioned(
             left: 12,
             right: 12,
-            bottom: 12,
+            bottom: bottomOverlayOffset(context),
             child: Card(
               elevation: 4,
               child: Padding(
@@ -480,7 +517,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
         Positioned(
           right: 12,
           top: _controlsExpanded ? null : 150,
-          bottom: _controlsExpanded ? 96 : null,
+          bottom: _controlsExpanded ? 96 + bottomSafeInset(context) : null,
           child: Column(
             children: [
               _MapZoomButton(
@@ -519,7 +556,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
           Positioned(
             left: 12,
             right: 12,
-            bottom: 12,
+            bottom: bottomOverlayOffset(context),
             child: _SelectedPlaceCard(
               place: selected,
               onClose: () => setState(() => _selectedPlaceId = null),
@@ -722,6 +759,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     required int visibleCount,
     required int totalCount,
     required List<Place> noCoordinate,
+    int hiddenWithCoordinates = 0,
   }) {
     final theme = Theme.of(context);
     return Card(
@@ -753,6 +791,14 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                 ),
               ],
             ),
+            if (hiddenWithCoordinates > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                '另有 $hiddenWithCoordinates 間有座標，但被目前條件篩掉，'
+                '點「修改條件」放寬範圍/分類就看得到。',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
             const SizedBox(height: 6),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,

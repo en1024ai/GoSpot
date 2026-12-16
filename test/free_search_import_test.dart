@@ -16,7 +16,8 @@ void main() {
           creatorName: '虎麗笑嗨嗨',
         ),
       );
-      expect(queries, ['虎麗笑嗨嗨 高雄市 美食']);
+      expect(queries.first, '虎麗笑嗨嗨 高雄市 美食 食記 評論 地址');
+      expect(queries, contains('虎麗笑嗨嗨 高雄市 美食'));
     });
 
     test('社群來源加 site 限定', () {
@@ -26,9 +27,9 @@ void main() {
           sourceTypes: ['網頁/部落格', 'Facebook', 'YouTube'],
         ),
       );
-      expect(queries.length, 3);
-      expect(queries[1], contains('site:facebook.com'));
-      expect(queries[2], contains('site:youtube.com'));
+      expect(queries.length, 4);
+      expect(queries[2], contains('site:facebook.com'));
+      expect(queries[3], contains('site:youtube.com'));
     });
   });
 

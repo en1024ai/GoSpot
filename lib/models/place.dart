@@ -61,6 +61,10 @@ class Place {
   /// 手動按「補齊座標」仍可重試；地址變更時表單會清除此紀錄。
   final DateTime? coordinateLookupAt;
 
+  /// 補座標方法版本。舊版只查地址失敗的收藏，升版後會用
+  /// 新的查詢階梯（店名＋地區等）自動再試一次，不會被舊失敗紀錄擋住。
+  final int coordinateLookupVersion;
+
   /// 到訪次數（0 代表未到訪，不可為負數）
   final int visitCount;
 
@@ -84,6 +88,7 @@ class Place {
     this.latitude,
     this.longitude,
     this.coordinateLookupAt,
+    this.coordinateLookupVersion = 0,
     this.visitCount = 0,
     this.lastVisitedAt,
     required this.createdAt,
@@ -95,6 +100,10 @@ class Place {
   /// 有地址、沒座標，可以依地址自動補座標
   bool get canGeocodeFromAddress =>
       !hasCoordinates && address.trim().isNotEmpty;
+
+  /// 沒座標但有店名＋地區，可用店名搜尋定位（結果會做合理性檢查）
+  bool get canGeocodeFromName =>
+      !hasCoordinates && name.trim().isNotEmpty && region.trim().isNotEmpty;
 
   /// 座標顯示文字，例如「22.620000, 120.310000」；無座標回傳空字串
   String get coordinateLabel =>
@@ -174,6 +183,7 @@ class Place {
     bool clearCoordinates = false,
     DateTime? coordinateLookupAt,
     bool clearCoordinateLookupAt = false,
+    int? coordinateLookupVersion,
     int? visitCount,
     DateTime? lastVisitedAt,
     bool clearLastVisitedAt = false,
@@ -196,6 +206,8 @@ class Place {
       coordinateLookupAt: clearCoordinateLookupAt
           ? null
           : (coordinateLookupAt ?? this.coordinateLookupAt),
+      coordinateLookupVersion:
+          coordinateLookupVersion ?? this.coordinateLookupVersion,
       visitCount: (visitCount ?? this.visitCount) < 0
           ? 0
           : (visitCount ?? this.visitCount),
@@ -221,6 +233,7 @@ class Place {
         'latitude': latitude,
         'longitude': longitude,
         'coordinateLookupAt': coordinateLookupAt?.toIso8601String(),
+        'coordinateLookupVersion': coordinateLookupVersion,
         'visitCount': visitCount,
         'lastVisitedAt': lastVisitedAt?.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
@@ -260,6 +273,8 @@ class Place {
       longitude: validCoordinates ? parsedLongitude : null,
       coordinateLookupAt:
           DateTime.tryParse(json['coordinateLookupAt']?.toString() ?? ''),
+      coordinateLookupVersion:
+          (json['coordinateLookupVersion'] as num?)?.toInt() ?? 0,
       visitCount: parseVisitCount(json['visitCount']),
       lastVisitedAt: DateTime.tryParse(json['lastVisitedAt']?.toString() ?? ''),
       createdAt: parseDate(json['createdAt']),

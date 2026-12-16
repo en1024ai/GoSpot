@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/place.dart';
 import '../models/web_import.dart';
+import 'backup_service.dart';
 import 'storage_service.dart';
 
 /// 收藏資料的單一來源（ChangeNotifier，簡單狀態管理）
@@ -99,6 +100,7 @@ class PlaceRepository extends ChangeNotifier {
           latitude: c.hasCoordinates ? c.latitude : null,
           longitude: c.hasCoordinates ? c.longitude : null,
           coordinateLookupAt: c.coordinateLookupAt,
+          coordinateLookupVersion: c.coordinateLookupAt == null ? 0 : 2,
           createdAt: now,
           updatedAt: now,
         ),
@@ -111,6 +113,37 @@ class PlaceRepository extends ChangeNotifier {
       await _storage.savePlaces(_places);
     }
     return added;
+  }
+
+  /// 套用已驗證的備份。replace=false 合併加入（重複略過、現有保留）；
+  /// replace=true 取代目前收藏（呼叫端必須先跟使用者二次確認）。
+  /// 回傳實際新增／略過重複／套用後總數，方便畫面回報。
+  Future<({int added, int duplicates, int total})> applyBackup(
+    BackupData backup, {
+    required bool replace,
+  }) async {
+    final int added;
+    final int duplicates;
+    if (replace) {
+      _places = [...backup.places];
+      added = backup.places.length;
+      duplicates = 0;
+      // 備份有帶最近中心才取代；沒帶就保留目前的，不默默清掉。
+      if (backup.recentCenters.isNotEmpty) {
+        _recentCenters = [...backup.recentCenters];
+      }
+    } else {
+      final result = BackupService.mergePlaces(_places, backup.places);
+      _places = result.places;
+      added = result.addedCount;
+      duplicates = result.duplicateCount;
+      _recentCenters =
+          BackupService.mergeCenters(_recentCenters, backup.recentCenters);
+    }
+    notifyListeners();
+    await _storage.savePlaces(_places);
+    await _storage.saveCenters(_recentCenters);
+    return (added: added, duplicates: duplicates, total: _places.length);
   }
 
   Future<void> rememberCenter(RadarCenter center) async {

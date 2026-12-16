@@ -7,6 +7,7 @@ import '../services/geocoding_service.dart';
 import '../services/location_service.dart';
 import '../services/place_repository.dart';
 import '../utils/distance.dart';
+import '../widgets/bottom_safe.dart';
 import '../widgets/place_card.dart';
 
 /// 雷達地圖檢視
@@ -173,7 +174,7 @@ class _RadarScreenState extends State<RadarScreen> {
 
     return ListView(
       controller: _scrollController,
-      padding: const EdgeInsets.all(16),
+      padding: scrollBottomPadding(context, extra: 72),
       children: [
         Card(
           child: Padding(

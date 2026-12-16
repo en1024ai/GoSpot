@@ -19,9 +19,9 @@ void main() {
 
   test('查詢階梯逐步放寬', () {
     final levels = buildFreeSearchQueryLevels(request);
-    expect(levels.first.queries.first, '虎麗笑嗨嗨 高雄市 駁二 美食');
+    expect(levels.first.queries.first, '虎麗笑嗨嗨 高雄市 駁二 美食 食記 評論 地址');
     expect(levels.map((l) => l.label), contains('只用名稱＋關鍵字'));
-    expect(levels.last.queries.first, '虎麗笑嗨嗨');
+    expect(levels.last.queries.first, '虎麗笑嗨嗨 食記 評論 地址');
   });
 
   test('咖哩咖啡店不因分類推斷被誤殺、縣市未提及不丟棄', () {

@@ -237,6 +237,9 @@ ${keyword.isEmpty ? '' : '- 主題關鍵字：$keyword'}
 - 最多 ${request.count} 間，寧缺勿濫，找不到就少給或給空清單，不要硬湊。
 
 規則：
+- 只收有明確地點的店家或景點介紹（評論、食記、探店、景點介紹都可以）；
+  新聞、活動公告、優惠券、徵才、菜單價格表、彙整懶人包、沒有地點資訊的文章一律不要。
+- 每間至少要有完整地址，或縣市＋鄉鎮市區；兩者都沒有的不要給。
 - Facebook／Instagram 只收公開、不用登入就看得到的貼文；找不到就不要給。
 - 每間都要註明收集來源：來源類型、來源名稱（部落格／粉專／帳號／頻道名）、
   原始介紹連結。連結必須是搜尋結果中實際出現的網址，不要自己拼湊。
@@ -365,6 +368,13 @@ List<WebImportCandidate> parseGeminiCandidates(
     if (request.district.isNotEmpty &&
         candidate.district.isNotEmpty &&
         candidate.district != request.district) {
+      continue;
+    }
+    // 地點性把關：非地點內容、或沒有地址也沒有縣市地區的，一律不收
+    if (isNonPlaceText('${candidate.name} ${candidate.notes}')) continue;
+    if (candidate.address.trim().isEmpty &&
+        (candidate.county.trim().isEmpty ||
+            candidate.district.trim().isEmpty)) {
       continue;
     }
     final dedupeKey =
@@ -526,11 +536,15 @@ class FreeSearchResult {
   final String url;
   final String snippet;
   final String siteName;
+
+  /// 是否由彙整頁展開而來（彙整頁裡列的文章多半是單店介紹）
+  final bool fromListPage;
   const FreeSearchResult({
     required this.title,
     required this.url,
     this.snippet = '',
     this.siteName = '',
+    this.fromListPage = false,
   });
 }
 
@@ -795,9 +809,14 @@ class FreeSearchWebImportService implements WebImportService {
         fetched++;
         try {
           final body = await _get(Uri.parse(candidate.sourceUrl), seconds: 8);
-          final address = extractTaiwanAddress(_stripTags(body));
+          final pageText = _stripTags(body);
+          final address = extractTaiwanAddress(pageText);
           if (address.isNotEmpty) {
             candidate = _withAddress(candidate, address);
+          } else if (!hasPlaceSignal(pageText) &&
+              !hasPlaceSignal('${candidate.name} ${candidate.notes}')) {
+            // 開頁確認不是地點介紹（無地址、無營業/位置資訊）：不列入
+            continue;
           }
         } catch (_) {
           // 開不了就留白，不影響其他候選
@@ -896,7 +915,12 @@ List<FreeSearchQueryLevel> buildFreeSearchQueryLevels(
     if (base.isEmpty || !seen.add(base)) continue;
     final types = request.sourceTypes;
     final queries = <String>[];
-    if (types.isEmpty || types.contains('網頁/部落格')) queries.add(base);
+    // 查詢加入地點詞彙，優先找店家評論/食記/景點介紹與地址，
+    // 減少新聞、公告、優惠等不是地點的結果；放寬層級也保留地點詞。
+    if (types.isEmpty || types.contains('網頁/部落格')) {
+      queries.add('$base 食記 評論 地址');
+      queries.add(base);
+    }
     // 社群 site: 查詢只在前兩層跑，避免請求太多被搜尋來源擋
     if (levels.length < 2) {
       if (types.contains('Facebook')) {
@@ -1155,7 +1179,7 @@ List<FreeSearchResult> parseListPageLinks(
     final url = uri.toString();
     if (!seen.add(url.replaceAll(RegExp(r'/$'), '').toLowerCase())) continue;
     results.add(
-      FreeSearchResult(title: title, url: url, siteName: siteName),
+      FreeSearchResult(title: title, url: url, siteName: siteName, fromListPage: true),
     );
     if (results.length >= 20) break;
   }
@@ -1254,6 +1278,9 @@ List<WebImportCandidate> candidatesFromSearchResults(
       continue;
     }
     if (_looksLikeListPage(r.title, uri)) continue;
+    // 不是地點的結果（新聞/公告/優惠/徵才/菜單表/泛文）一律丟棄，
+    // 放寬搜尋層級也不能放進來。
+    if (isNonPlaceText('${r.title} ${r.snippet}')) continue;
     if (creator.isNotEmpty && _normalize(r.title) == _normalize(creator)) {
       continue;
     }
@@ -1270,6 +1297,13 @@ List<WebImportCandidate> candidatesFromSearchResults(
     if (name.length > 60) name = name.substring(0, 60).trim();
 
     final address = extractTaiwanAddress('${r.title} ${r.snippet}');
+    // 地點性把關：須有地址、明確地點訊號，或是彙整頁展開的單店文章；
+    // 只有泛稱標題、看不出是哪個地點的，不列入候選。
+    if (address.isEmpty &&
+        !r.fromListPage &&
+        !hasPlaceSignal('${r.title} ${r.snippet}')) {
+      continue;
+    }
     var county = '';
     var district = '';
     if (address.isNotEmpty) {
@@ -1330,6 +1364,31 @@ List<WebImportCandidate> candidatesFromSearchResults(
     if (candidates.length >= request.count * 2) break;
   }
   return candidates;
+}
+
+
+/// 明顯不是地點介紹的文字（新聞、公告、優惠、徵才、菜單價格表、
+/// 活動報名、食譜做法、彙整名單等），匯入時一律丟棄。
+bool isNonPlaceText(String text) {
+  return RegExp(
+    r'新聞|快訊|公告|優惠券|折扣碼|促銷活動|徵才|職缺|徵人|菜單價格|價格表|'
+    r'價目表|訂位系統|外送平台|食譜|做法教學|料理教學|活動報名|報名表|'
+    r'抽獎活動|得獎名單|排行榜|懶人包|總整理|彙整|精選\d+間|\d+間(必吃|推薦|名單)|'
+    r'推薦\s*\d+間|TOP\s*\d+|top\d+|加盟|批發|團購開團',
+  ).hasMatch(text);
+}
+
+/// 是否有明確地點訊號：地址、營業/位置資訊，或標題明確是
+/// 店家/景點介紹（評論、食記、探店、必吃必去、店家景點類名詞）。
+bool hasPlaceSignal(String text) {
+  if (extractTaiwanAddress(text).isNotEmpty) return true;
+  return RegExp(
+    r'地址[:：]|營業時間|電話[:：]|捷運.{0,8}站|位於|座落|鄰近|'
+    r'食記|評論|評價|探店|必吃|必去|必訪|打卡|造訪|'
+    r'餐廳|咖啡店|咖啡廳|小吃|料理|火鍋|拉麵|燒肉|甜點店|麵包店|麵店|拌麵|冰店|食堂|餐館|早餐店|飲料店|烘焙|'
+    r'景點|公園|博物館|美術館|老街|夜市|市場|觀光工廠|步道|瀑布|'
+    r'海灘|湖畔|溫泉|寺廟|教堂|書店|選物店|餐酒館|居酒屋|茶館',
+  ).hasMatch(text);
 }
 
 /// 預設免申請收集；填了 API key 才改用 Gemini 進階模式
