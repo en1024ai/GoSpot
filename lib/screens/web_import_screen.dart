@@ -9,9 +9,9 @@ import '../services/storage_service.dart';
 import '../services/web_import_service.dart';
 
 /// 網路匯入：依縣市／地區、來源類型、指定網紅／網站／YouTuber 名稱
-/// 收集公開介紹。用使用者自己填的 Gemini API key（只存手機本機）
-/// 透過 Google Search grounding 搜尋，結果先進候選清單，
-/// 勾選後才加入收藏並註明來源。
+/// 收集公開介紹。預設免申請、免填 key，直接用公開搜尋收集；
+/// 進階模式可填 Gemini API key（只存手機本機）改用 AI 收集。
+/// 結果先進候選清單，勾選後才加入收藏並註明來源。
 class WebImportScreen extends StatefulWidget {
   const WebImportScreen({
     super.key,
@@ -68,15 +68,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
   }
 
   Future<void> _collect() async {
-    if (_apiKeyController.text.trim().isEmpty) {
-      setState(
-        () => _message =
-            '還沒填 Gemini API key。請先在上方欄位貼上你的 key；'
-            '還沒有的話，到 Google AI Studio（aistudio.google.com）'
-            '登入後點「Get API key」免費申請。',
-      );
-      return;
-    }
     if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
       setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
       return;
@@ -87,7 +78,9 @@ class _WebImportScreenState extends State<WebImportScreen> {
     }
     setState(() {
       _collecting = true;
-      _message = '正在上網搜尋公開介紹，約需 30 秒到 2 分鐘，請不要關閉 App…';
+      _message = _apiKeyController.text.trim().isEmpty
+          ? '免申請模式搜尋中，約需 10 到 60 秒，請不要關閉 App…'
+          : 'AI 模式搜尋中，約需 30 秒到 2 分鐘，請不要關閉 App…';
     });
     try {
       await _storage.saveGeminiApiKey(_apiKeyController.text);
@@ -217,52 +210,13 @@ class _WebImportScreenState extends State<WebImportScreen> {
                 ),
                 const SizedBox(height: 4),
                 const Text(
+                  '不用申請、不用填 key，直接按「開始收集」就能用。'
                   '依縣市地區、來源類型或指定網紅／網站／YouTuber 名稱，'
-                  '收集公開介紹的美食景點；每間會註明收集來源並附原始連結。',
+                  '收集公開介紹的美食景點；每間會註明收集來源並附原始連結。'
+                  '免申請模式結果可能比較粗（偶爾抓到清單文章、地址可能留白），'
+                  '勾選前請先看一下候選內容。',
                 ),
                 const SizedBox(height: 16),
-                TextField(
-                  controller: _apiKeyController,
-                  obscureText: !_showApiKey,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'Gemini API key（必填）',
-                    hintText: '貼上你在 Google AI Studio 申請的 key',
-                    helperText:
-                        'key 只存在這支手機，不會上傳或分享。'
-                        '還沒有 key：到 aistudio.google.com 登入後點「Get API key」免費申請。',
-                    helperMaxLines: 3,
-                    suffixIcon: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            _showApiKey
-                                ? Icons.visibility_off_outlined
-                                : Icons.visibility_outlined,
-                          ),
-                          tooltip: _showApiKey ? '隱藏 key' : '顯示 key',
-                          onPressed: () =>
-                              setState(() => _showApiKey = !_showApiKey),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline),
-                          tooltip: '清除已儲存的 key',
-                          onPressed: () async {
-                            _apiKeyController.clear();
-                            await _storage.saveGeminiApiKey('');
-                            if (mounted) {
-                              setState(() => _message = '已清除儲存的 API key。');
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  onChanged: (value) => _storage.saveGeminiApiKey(value),
-                ),
-                const SizedBox(height: 12),
                 Row(
                   children: [
                     Expanded(
@@ -363,6 +317,55 @@ class _WebImportScreenState extends State<WebImportScreen> {
                     DropdownMenuItem(value: 20, child: Text('20 間')),
                   ],
                   onChanged: (value) => setState(() => _count = value ?? 5),
+                ),
+                const SizedBox(height: 8),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('AI 精準收集（選填）'),
+                  subtitle: const Text('不用填也能收集。填了 AI 會幫你讀文章、整理店家，結果較完整'),
+                  children: [
+                    TextField(
+                      controller: _apiKeyController,
+                      obscureText: !_showApiKey,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: InputDecoration(
+                        labelText: 'Gemini API key（選填）',
+                        hintText: '貼上你在 Google AI Studio 申請的 key',
+                        helperText:
+                            '這是選填的：不填就用免申請收集，一樣能用。填了改由 AI 讀文章整理店名和地址，結果通常較完整。'
+                            'key 只存在這支手機；申請方式：aistudio.google.com 登入後點「Get API key」。',
+                        helperMaxLines: 3,
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                _showApiKey
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.visibility_outlined,
+                              ),
+                              tooltip: _showApiKey ? '隱藏 key' : '顯示 key',
+                              onPressed: () =>
+                                  setState(() => _showApiKey = !_showApiKey),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline),
+                              tooltip: '清除已儲存的 key',
+                              onPressed: () async {
+                                _apiKeyController.clear();
+                                await _storage.saveGeminiApiKey('');
+                                if (mounted) {
+                                  setState(() => _message = '已清除儲存的 API key。');
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                      onChanged: (value) => _storage.saveGeminiApiKey(value),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 FilledButton.icon(

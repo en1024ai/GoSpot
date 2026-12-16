@@ -11,10 +11,14 @@ class PlaceFilter {
   /// 全部來源 / 網路收集 / 未註明 / type:<類型> / name:<名稱>
   String source = '全部來源';
 
+  /// 到訪篩選：全部／已到訪／未到訪
+  VisitFilter visit = VisitFilter.all;
+
   List<Place> apply(List<Place> places) {
     final kw = keyword.trim().toLowerCase();
     return places.where((p) {
       if (category != '全部' && p.category != category) return false;
+      if (!visit.matches(p)) return false;
       if (region != '全部地區' && p.region != region) return false;
       if (source == '網路收集' && !p.isWebCollected) return false;
       if (source == '未註明' && p.sourceLabel.isNotEmpty) return false;
@@ -83,6 +87,24 @@ class FilterBar extends StatelessWidget {
                     selected: filter.category == c,
                     onSelected: (_) {
                       filter.category = c;
+                      onChanged();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('到訪：'),
+                for (final v in VisitFilter.values)
+                  ChoiceChip(
+                    label: Text(v.label),
+                    selected: filter.visit == v,
+                    onSelected: (_) {
+                      filter.visit = v;
                       onChanged();
                     },
                   ),

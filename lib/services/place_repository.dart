@@ -42,6 +42,20 @@ class PlaceRepository extends ChangeNotifier {
     await _storage.savePlaces(_places);
   }
 
+  /// 到訪打卡：次數 +1 並更新最近到訪日期，回傳更新後的收藏。
+  Future<Place> checkIn(Place place) async {
+    final updated = place.checkIn();
+    await update(updated);
+    return updated;
+  }
+
+  /// 修正到訪次數（delta 可正可負，不小於 0），回傳更新後的收藏。
+  Future<Place> adjustVisitCount(Place place, int delta) async {
+    final updated = place.adjustVisitCount(delta);
+    await update(updated);
+    return updated;
+  }
+
   Future<void> delete(String id) async {
     _places = _places.where((p) => p.id != id).toList();
     notifyListeners();

@@ -17,6 +17,8 @@ class RadarScreen extends StatefulWidget {
     required this.filteredPlaces,
     required this.onEdit,
     required this.onDelete,
+    this.onCheckIn,
+    this.onAdjustVisit,
   });
 
   final PlaceRepository repository;
@@ -25,6 +27,8 @@ class RadarScreen extends StatefulWidget {
   final List<Place> filteredPlaces;
   final void Function(Place place) onEdit;
   final void Function(Place place) onDelete;
+  final void Function(Place place)? onCheckIn;
+  final void Function(Place place, int delta)? onAdjustVisit;
 
   @override
   State<RadarScreen> createState() => _RadarScreenState();
@@ -405,6 +409,13 @@ class _RadarScreenState extends State<RadarScreen> {
                     _selectPlace(inRange[i].place, moveMap: true),
                 onEdit: () => widget.onEdit(inRange[i].place),
                 onDelete: () => widget.onDelete(inRange[i].place),
+                onCheckIn: widget.onCheckIn == null
+                    ? null
+                    : () => widget.onCheckIn!(inRange[i].place),
+                onAdjustVisit: widget.onAdjustVisit == null
+                    ? null
+                    : (delta) =>
+                        widget.onAdjustVisit!(inRange[i].place, delta),
               ),
               const SizedBox(height: 12),
             ],

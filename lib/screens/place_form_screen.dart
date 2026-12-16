@@ -37,6 +37,8 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
 
   String _category = '美食';
   String _sourceType = '';
+  int _visitCount = 0;
+  DateTime? _lastVisitedAt;
   double? _latitude;
   double? _longitude;
   bool _importing = false;
@@ -69,6 +71,8 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
           : '';
       _latitude = place.latitude;
       _longitude = place.longitude;
+      _visitCount = place.visitCount;
+      _lastVisitedAt = place.lastVisitedAt;
     }
   }
 
@@ -175,6 +179,10 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     }
 
     final now = DateTime.now();
+    // 到訪次數：歸零清除最近日期；由 0 改成有次數且無日期時記為今天。
+    final lastVisitedAt = _visitCount == 0
+        ? null
+        : (_lastVisitedAt ?? now);
     final place = Place(
       id: widget.existing?.id ?? widget.repository.newId(),
       name: _nameController.text.trim(),
@@ -189,6 +197,8 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       sourceType: _sourceType,
       latitude: latitude,
       longitude: longitude,
+      visitCount: _visitCount,
+      lastVisitedAt: lastVisitedAt,
       createdAt: widget.existing?.createdAt ?? now,
       updatedAt: now,
     );
@@ -358,6 +368,70 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
               decoration: const InputDecoration(
                 labelText: '營業時間',
                 hintText: '例如：11:00–21:00',
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '到訪次數',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _visitCount == 0
+                          ? '未到訪。去過之後可在清單按「到訪打卡」，或在這裡調整。'
+                          : '已到訪 $_visitCount 次'
+                              '${_lastVisitedAt == null ? '' : '，最近 ${_lastVisitedAt!.year}/${_lastVisitedAt!.month.toString().padLeft(2, '0')}/${_lastVisitedAt!.day.toString().padLeft(2, '0')}'}',
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        IconButton.filledTonal(
+                          tooltip: '減少一次',
+                          onPressed: _visitCount == 0
+                              ? null
+                              : () => setState(() {
+                                    _visitCount--;
+                                    if (_visitCount == 0) {
+                                      _lastVisitedAt = null;
+                                    }
+                                  }),
+                          icon: const Icon(Icons.remove),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            '$_visitCount 次',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                        IconButton.filledTonal(
+                          tooltip: '增加一次',
+                          onPressed: () => setState(() {
+                            _visitCount++;
+                            _lastVisitedAt ??= DateTime.now();
+                          }),
+                          icon: const Icon(Icons.add),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: _visitCount == 0
+                              ? null
+                              : () => setState(() {
+                                    _visitCount = 0;
+                                    _lastVisitedAt = null;
+                                  }),
+                          child: const Text('歸零'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 12),

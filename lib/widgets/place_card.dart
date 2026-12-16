@@ -15,6 +15,8 @@ class PlaceCard extends StatelessWidget {
     this.onTap,
     this.onEdit,
     this.onDelete,
+    this.onCheckIn,
+    this.onAdjustVisit,
   });
 
   final Place place;
@@ -29,6 +31,12 @@ class PlaceCard extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
+
+  /// 到訪打卡（次數 +1）
+  final VoidCallback? onCheckIn;
+
+  /// 修正到訪次數（delta 可正可負；歸零傳 -visitCount）
+  final void Function(int delta)? onAdjustVisit;
 
   Future<void> _launch(BuildContext context, Uri uri) async {
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -102,15 +110,25 @@ class PlaceCard extends StatelessWidget {
                     label: Text(place.category),
                     visualDensity: VisualDensity.compact,
                   ),
-                  if (onEdit != null || onDelete != null)
+                  if (onEdit != null || onDelete != null || onAdjustVisit != null)
                     PopupMenuButton<String>(
                       onSelected: (value) {
                         if (value == 'edit') onEdit?.call();
                         if (value == 'delete') onDelete?.call();
+                        if (value == 'visitMinus') onAdjustVisit?.call(-1);
+                        if (value == 'visitReset') {
+                          onAdjustVisit?.call(-place.visitCount);
+                        }
                       },
                       itemBuilder: (context) => [
                         if (onEdit != null)
                           const PopupMenuItem(value: 'edit', child: Text('編輯')),
+                        if (onAdjustVisit != null && place.hasVisited) ...[
+                          const PopupMenuItem(
+                              value: 'visitMinus', child: Text('到訪次數減 1')),
+                          const PopupMenuItem(
+                              value: 'visitReset', child: Text('到訪次數歸零')),
+                        ],
                         if (onDelete != null)
                           const PopupMenuItem(
                               value: 'delete', child: Text('刪除')),
@@ -156,11 +174,40 @@ class PlaceCard extends StatelessWidget {
                   text: '收集來源：${place.sourceLabel}',
                 ),
               ],
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Chip(
+                    avatar: Icon(
+                      place.hasVisited
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      size: 18,
+                      color: place.hasVisited
+                          ? const Color(0xFF0E7C7B)
+                          : theme.colorScheme.outline,
+                    ),
+                    label: Text(
+                      place.hasVisited
+                          ? '${place.visitLabel}'
+                              '${place.lastVisitedLabel.isEmpty ? '' : '・最近 ${place.lastVisitedLabel}'}'
+                          : '未到訪',
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
                 children: [
+                  if (onCheckIn != null)
+                    FilledButton.icon(
+                      onPressed: onCheckIn,
+                      icon: const Icon(Icons.where_to_vote_outlined),
+                      label: const Text('到訪打卡'),
+                    ),
                   if (place.phone.trim().isNotEmpty)
                     FilledButton.tonalIcon(
                       onPressed: () => _launch(

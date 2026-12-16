@@ -11,6 +11,23 @@ const List<String> kSourceTypes = [
   '其他',
 ];
 
+/// 到訪篩選：全部／已到訪／未到訪
+enum VisitFilter { all, visited, unvisited }
+
+extension VisitFilterLabel on VisitFilter {
+  String get label => switch (this) {
+        VisitFilter.all => '全部',
+        VisitFilter.visited => '已到訪',
+        VisitFilter.unvisited => '未到訪',
+      };
+
+  bool matches(Place place) => switch (this) {
+        VisitFilter.all => true,
+        VisitFilter.visited => place.hasVisited,
+        VisitFilter.unvisited => !place.hasVisited,
+      };
+}
+
 /// 屬於「網路收集」的來源類型
 const List<String> kWebSourceTypes = [
   '網頁/部落格',
@@ -33,6 +50,12 @@ class Place {
   final String sourceType;
   final double? latitude;
   final double? longitude;
+
+  /// 到訪次數（0 代表未到訪，不可為負數）
+  final int visitCount;
+
+  /// 最近一次到訪日期（未到訪或舊資料為 null）
+  final DateTime? lastVisitedAt;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -50,11 +73,59 @@ class Place {
     this.sourceType = '',
     this.latitude,
     this.longitude,
+    this.visitCount = 0,
+    this.lastVisitedAt,
     required this.createdAt,
     required this.updatedAt,
   });
 
   bool get hasCoordinates => latitude != null && longitude != null;
+
+  bool get hasVisited => visitCount > 0;
+
+  /// 到訪狀態文字，例如「未到訪」「已到訪 3 次」
+  String get visitLabel => hasVisited ? '已到訪 $visitCount 次' : '未到訪';
+
+  /// 最近到訪日期文字（yyyy/MM/dd），沒有紀錄回傳空字串
+  String get lastVisitedLabel {
+    final date = lastVisitedAt;
+    if (date == null) return '';
+    final month = date.month.toString().padLeft(2, '0');
+    final day = date.day.toString().padLeft(2, '0');
+    return '${date.year}/$month/$day';
+  }
+
+  /// 到訪打卡：次數 +1，最近到訪日期更新為今天（或指定時間）
+  Place checkIn({DateTime? at}) => copyWith(
+        visitCount: visitCount + 1,
+        lastVisitedAt: at ?? DateTime.now(),
+        updatedAt: at ?? DateTime.now(),
+      );
+
+  /// 修正到訪次數（delta 可正可負），結果不小於 0；
+  /// 歸零時一併清除最近到訪日期。
+  Place adjustVisitCount(int delta, {DateTime? at}) {
+    final next = visitCount + delta;
+    final clamped = next < 0 ? 0 : next;
+    return copyWith(
+      visitCount: clamped,
+      clearLastVisitedAt: clamped == 0,
+      updatedAt: at ?? DateTime.now(),
+    );
+  }
+
+  /// 直接設定到訪次數（表單編輯用），不可為負數；
+  /// 由 0 改成有次數且尚無日期時，記為今天。
+  Place withVisitCount(int count, {DateTime? at}) {
+    final clamped = count < 0 ? 0 : count;
+    return copyWith(
+      visitCount: clamped,
+      lastVisitedAt:
+          clamped > 0 && lastVisitedAt == null ? (at ?? DateTime.now()) : null,
+      clearLastVisitedAt: clamped == 0,
+      updatedAt: at ?? DateTime.now(),
+    );
+  }
 
   bool get isWebCollected =>
       kWebSourceTypes.contains(sourceType) || sourceName.trim().isNotEmpty;
@@ -82,6 +153,9 @@ class Place {
     double? latitude,
     double? longitude,
     bool clearCoordinates = false,
+    int? visitCount,
+    DateTime? lastVisitedAt,
+    bool clearLastVisitedAt = false,
     DateTime? updatedAt,
   }) {
     return Place(
@@ -98,6 +172,11 @@ class Place {
       sourceType: sourceType ?? this.sourceType,
       latitude: clearCoordinates ? null : (latitude ?? this.latitude),
       longitude: clearCoordinates ? null : (longitude ?? this.longitude),
+      visitCount: (visitCount ?? this.visitCount) < 0
+          ? 0
+          : (visitCount ?? this.visitCount),
+      lastVisitedAt:
+          clearLastVisitedAt ? null : (lastVisitedAt ?? this.lastVisitedAt),
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -117,6 +196,8 @@ class Place {
         'sourceType': sourceType,
         'latitude': latitude,
         'longitude': longitude,
+        'visitCount': visitCount,
+        'lastVisitedAt': lastVisitedAt?.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
       };
@@ -126,6 +207,12 @@ class Place {
         DateTime.tryParse(value?.toString() ?? '') ?? DateTime.now();
     double? parseDouble(Object? value) =>
         value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+    // 舊資料沒有到訪欄位：缺漏視為 0 次；負數或看不懂的值也歸 0。
+    int parseVisitCount(Object? value) {
+      final parsed =
+          value is num ? value.toInt() : int.tryParse('${value ?? ''}');
+      return (parsed == null || parsed < 0) ? 0 : parsed;
+    }
     return Place(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
@@ -140,6 +227,8 @@ class Place {
       sourceType: json['sourceType']?.toString() ?? '',
       latitude: parseDouble(json['latitude']),
       longitude: parseDouble(json['longitude']),
+      visitCount: parseVisitCount(json['visitCount']),
+      lastVisitedAt: DateTime.tryParse(json['lastVisitedAt']?.toString() ?? ''),
       createdAt: parseDate(json['createdAt']),
       updatedAt: parseDate(json['updatedAt']),
     );

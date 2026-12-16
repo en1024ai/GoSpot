@@ -8,6 +8,7 @@ import '../services/web_import_service.dart';
 import '../utils/distance.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/place_card.dart';
+import 'collection_map_screen.dart';
 import 'place_form_screen.dart';
 import 'radar_screen.dart';
 import 'web_import_screen.dart';
@@ -41,6 +42,29 @@ class _HomeScreenState extends State<HomeScreen> {
           repository: widget.repository,
           existing: existing,
         ),
+      ),
+    );
+  }
+
+  Future<void> _checkIn(Place place) async {
+    final updated = await widget.repository.checkIn(place);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '已打卡「${updated.name}」，${updated.visitLabel}'
+          '${updated.lastVisitedLabel.isEmpty ? '' : '（最近 ${updated.lastVisitedLabel}）'}',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _adjustVisit(Place place, int delta) async {
+    final updated = await widget.repository.adjustVisitCount(place, delta);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('「${updated.name}」到訪次數已修正為 ${updated.visitCount} 次'),
       ),
     );
   }
@@ -102,7 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
         return Scaffold(
           appBar: AppBar(title: const Text('踩點趣')),
-          floatingActionButton: _tabIndex == 2
+          floatingActionButton: _tabIndex == 1 || _tabIndex == 3
               ? null
               : FloatingActionButton.extended(
                   onPressed: () => _openForm(),
@@ -111,12 +135,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tabIndex,
-            onDestinationSelected: (index) =>
-                setState(() => _tabIndex = index),
+            onDestinationSelected: (index) => setState(() => _tabIndex = index),
             destinations: const [
               NavigationDestination(
                 icon: Icon(Icons.list_alt_outlined),
                 label: '清單',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.map_outlined),
+                label: '收藏地圖',
               ),
               NavigationDestination(
                 icon: Icon(Icons.radar_outlined),
@@ -132,7 +159,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ? const Center(child: CircularProgressIndicator())
               : Column(
                   children: [
-                    if (_tabIndex != 2)
+                    if (_tabIndex == 0 || _tabIndex == 2)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                         child: FilterBar(
@@ -146,11 +173,17 @@ class _HomeScreenState extends State<HomeScreen> {
                         index: _tabIndex,
                         children: [
                           _buildListTab(allPlaces, filtered),
+                          CollectionMapScreen(
+                            repository: widget.repository,
+                            onEdit: (place) => _openForm(existing: place),
+                          ),
                           RadarScreen(
                             repository: widget.repository,
                             filteredPlaces: filtered,
                             onEdit: (place) => _openForm(existing: place),
                             onDelete: _confirmDelete,
+                            onCheckIn: _checkIn,
+                            onAdjustVisit: _adjustVisit,
                           ),
                           WebImportScreen(
                             repository: widget.repository,
@@ -256,6 +289,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   : null,
               onEdit: () => _openForm(existing: place),
               onDelete: () => _confirmDelete(place),
+              onCheckIn: () => _checkIn(place),
+              onAdjustVisit: (delta) => _adjustVisit(place, delta),
             ),
             const SizedBox(height: 12),
           ],
