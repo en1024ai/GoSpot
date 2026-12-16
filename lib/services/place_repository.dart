@@ -42,6 +42,15 @@ class PlaceRepository extends ChangeNotifier {
     await _storage.savePlaces(_places);
   }
 
+  /// 批次寫回補齊座標的收藏（一次儲存，避免逐筆寫檔）。
+  Future<void> updateMany(List<Place> updated) async {
+    if (updated.isEmpty) return;
+    final byId = {for (final p in updated) p.id: p};
+    _places = [for (final p in _places) byId[p.id] ?? p];
+    notifyListeners();
+    await _storage.savePlaces(_places);
+  }
+
   /// 到訪打卡：次數 +1 並更新最近到訪日期，回傳更新後的收藏。
   Future<Place> checkIn(Place place) async {
     final updated = place.checkIn();
@@ -65,9 +74,8 @@ class PlaceRepository extends ChangeNotifier {
   /// 加入網路匯入候選，自動去重（同店名＋同地址視為已收藏）。
   /// 回傳實際新增的筆數。
   Future<int> addCandidates(List<WebImportCandidate> candidates) async {
-    final existingKeys = _places
-        .map((p) => '${p.name.trim()}|${p.address.trim()}')
-        .toSet();
+    final existingKeys =
+        _places.map((p) => '${p.name.trim()}|${p.address.trim()}').toSet();
     final now = DateTime.now();
     var added = 0;
     final newPlaces = <Place>[];
@@ -88,8 +96,9 @@ class PlaceRepository extends ChangeNotifier {
           sourceUrl: c.sourceUrl,
           sourceName: c.sourceName,
           sourceType: c.sourceType,
-          latitude: c.latitude,
-          longitude: c.longitude,
+          latitude: c.hasCoordinates ? c.latitude : null,
+          longitude: c.hasCoordinates ? c.longitude : null,
+          coordinateLookupAt: c.coordinateLookupAt,
           createdAt: now,
           updatedAt: now,
         ),

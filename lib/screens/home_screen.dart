@@ -6,6 +6,7 @@ import '../services/location_service.dart';
 import '../services/place_repository.dart';
 import '../services/web_import_service.dart';
 import '../utils/distance.dart';
+import '../widgets/coordinate_backfill_button.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/place_card.dart';
 import 'collection_map_screen.dart';
@@ -176,6 +177,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           CollectionMapScreen(
                             repository: widget.repository,
                             onEdit: (place) => _openForm(existing: place),
+                            active: _tabIndex == 1,
                           ),
                           RadarScreen(
                             repository: widget.repository,
@@ -227,6 +229,18 @@ class _HomeScreenState extends State<HomeScreen> {
         const Text('出門不用想，附近收藏好的店直接照距離排給你。'),
         const SizedBox(height: 8),
         Text('目前共收藏 ${allPlaces.length} 間'),
+        if (allPlaces.any((p) => !p.hasCoordinates)) ...[
+          const SizedBox(height: 8),
+          Text(
+            '有 ${allPlaces.where((p) => !p.hasCoordinates).length} 間尚無座標，'
+            '地圖暫時無法標示。有地址的可自動補座標，沒有地址的請編輯補地址或座標。',
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: CoordinateBackfillButton(repository: widget.repository),
+          ),
+        ],
         const SizedBox(height: 16),
         Card(
           child: Padding(

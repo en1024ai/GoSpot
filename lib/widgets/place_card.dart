@@ -110,7 +110,9 @@ class PlaceCard extends StatelessWidget {
                     label: Text(place.category),
                     visualDensity: VisualDensity.compact,
                   ),
-                  if (onEdit != null || onDelete != null || onAdjustVisit != null)
+                  if (onEdit != null ||
+                      onDelete != null ||
+                      onAdjustVisit != null)
                     PopupMenuButton<String>(
                       onSelected: (value) {
                         if (value == 'edit') onEdit?.call();
@@ -236,10 +238,17 @@ class PlaceCard extends StatelessWidget {
                     _InfoRow(icon: Icons.phone_outlined, text: place.phone),
                   if (place.notes.isNotEmpty)
                     _InfoRow(icon: Icons.notes_outlined, text: place.notes),
-                  if (!place.hasCoordinates)
-                    const _InfoRow(
+                  if (place.hasCoordinates)
+                    _InfoRow(
+                      icon: Icons.pin_drop_outlined,
+                      text: '座標：${place.coordinateLabel}',
+                    )
+                  else
+                    _InfoRow(
                       icon: Icons.location_off_outlined,
-                      text: '尚無座標，不會出現在雷達地圖上（編輯時可重新定位）',
+                      text: place.address.trim().isNotEmpty
+                          ? '尚無座標，地圖暫時無法標示（按「補齊座標」依地址定位，或編輯手動填座標）'
+                          : '尚無座標也沒有地址，地圖無法標示（編輯補地址或座標）',
                     ),
                   if (place.sourceUrl.isNotEmpty)
                     Align(

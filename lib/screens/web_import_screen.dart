@@ -68,7 +68,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
     super.dispose();
   }
 
-
   Future<void> _pickSourceFromDirectory() async {
     final entry = await showModalBottomSheet<SourceEntry>(
       context: context,
@@ -126,7 +125,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
         _message = candidates.isEmpty
             ? '沒有收集到符合條件的公開介紹，換個縣市或名稱再試。'
             : '收集到 ${candidates.length} 間候選，勾選後加入收藏。'
-                  '${note == null ? '' : '\n$note'}';
+                '${note == null ? '' : '\n$note'}';
       });
     } on WebImportNotConfiguredException catch (e) {
       if (mounted) setState(() => _message = e.message);
@@ -166,43 +165,61 @@ class _WebImportScreenState extends State<WebImportScreen> {
       setState(() => _message = '請先勾選要加入的候選。');
       return;
     }
-    setState(() => _collecting = true);
-    // 沒有座標的候選，加入前依地址定位（定位不到留白）
+    setState(() {
+      _collecting = true;
+      _message = '加入收藏中，依地址補座標…';
+    });
+    // 沒有座標的候選，加入前依地址定位寫入座標欄位（定位不到留白並記錄，
+    // 之後可在地圖按「補齊座標」重試或編輯手動填座標）。
     final prepared = <WebImportCandidate>[];
-    for (final c in selected) {
-      if ((c.latitude == null || c.longitude == null) &&
-          c.address.trim().isNotEmpty) {
-        final result = await _geocoding.geocode(c.address);
-        if (result != null) {
-          prepared.add(
-            WebImportCandidate(
-              name: c.name,
-              category: c.category,
-              county: c.county,
-              district: c.district,
-              address: c.address,
-              phone: c.phone,
-              hours: c.hours,
-              notes: c.notes,
-              sourceType: c.sourceType,
-              sourceName: c.sourceName,
-              sourceUrl: c.sourceUrl,
-              latitude: result.point.latitude,
-              longitude: result.point.longitude,
-            ),
-          );
-          continue;
-        }
+    var geocoded = 0;
+    var withoutCoordinates = 0;
+    for (var i = 0; i < selected.length; i++) {
+      final c = selected[i];
+      if (c.hasCoordinates) {
+        prepared.add(c);
+        continue;
       }
-      prepared.add(c);
+      if (c.address.trim().isEmpty) {
+        withoutCoordinates++;
+        prepared.add(c);
+        continue;
+      }
+      if (mounted) {
+        setState(() => _message = '依地址補座標中 ${i + 1}/${selected.length}…');
+      }
+      final result = await _geocoding.geocode(c.address);
+      if (result != null) {
+        geocoded++;
+        prepared.add(
+          c.copyWith(
+            latitude: result.point.latitude,
+            longitude: result.point.longitude,
+            coordinateLookupAt: DateTime.now(),
+          ),
+        );
+      } else {
+        withoutCoordinates++;
+        prepared.add(c.copyWith(coordinateLookupAt: DateTime.now()));
+      }
+      if (i < selected.length - 1) {
+        // Nominatim 使用政策：不要高頻查詢
+        await Future<void>.delayed(const Duration(milliseconds: 1100));
+      }
     }
     final added = await widget.repository.addCandidates(prepared);
     if (!mounted) return;
     setState(() {
       _collecting = false;
-      _message = added == selected.length
-          ? '已加入 $added 間收藏。'
-          : '已加入 $added 間（其餘已收藏過，自動去重）。';
+      _message = [
+        added == selected.length
+            ? '已加入 $added 間收藏。'
+            : '已加入 $added 間（其餘已收藏過，自動去重）。',
+        if (geocoded > 0) '其中 $geocoded 間已依地址補上座標，地圖可標示。',
+        if (withoutCoordinates > 0)
+          '$withoutCoordinates 間尚無座標（地址定位不到或沒有地址），'
+              '可在收藏地圖按「補齊座標」重試，或編輯手動填座標。',
+      ].join('\n');
     });
   }
 
@@ -214,7 +231,8 @@ class _WebImportScreenState extends State<WebImportScreen> {
     final candidateDistricts = <String>{
       for (final c in _candidates)
         if (c.district.isNotEmpty) c.district,
-    }.toList()..sort();
+    }.toList()
+      ..sort();
     final visible = _visibleCandidateIndexes;
 
     return ListView(
@@ -278,7 +296,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         onChanged: districts.isEmpty
                             ? null
                             : (value) =>
-                                  setState(() => _district = value ?? ''),
+                                setState(() => _district = value ?? ''),
                       ),
                     ),
                   ],
@@ -480,9 +498,9 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         child: DropdownButtonFormField<String>(
                           value:
                               candidateDistricts.contains(_candidateDistrict) ||
-                                  _candidateDistrict == '全部地區'
-                              ? _candidateDistrict
-                              : '全部地區',
+                                      _candidateDistrict == '全部地區'
+                                  ? _candidateDistrict
+                                  : '全部地區',
                           decoration: const InputDecoration(labelText: '鄉鎮市區'),
                           items: [
                             const DropdownMenuItem(
@@ -532,6 +550,13 @@ class _WebImportScreenState extends State<WebImportScreen> {
                     if (_candidates[i].region.isNotEmpty) _candidates[i].region,
                     if (_candidates[i].address.isNotEmpty)
                       _candidates[i].address,
+                    if (_candidates[i].hasCoordinates)
+                      '座標：${_candidates[i].latitude!.toStringAsFixed(6)}, '
+                          '${_candidates[i].longitude!.toStringAsFixed(6)}'
+                    else if (_candidates[i].address.trim().isNotEmpty)
+                      '尚無座標，加入時會依地址自動補'
+                    else
+                      '尚無座標也沒有地址，加入後請編輯補地址或座標',
                     if (_candidates[i].sourceLabel.isNotEmpty)
                       '收集來源：${_candidates[i].sourceLabel}',
                   ].join('\n'),
@@ -631,7 +656,8 @@ class _SourceDirectoryPickerState extends State<_SourceDirectoryPicker> {
                   ? const Center(child: Text('沒有符合的來源，換個關鍵字或篩選試試。'))
                   : ListView.separated(
                       itemCount: entries.length,
-                      separatorBuilder: (context, index) => const Divider(height: 1),
+                      separatorBuilder: (context, index) =>
+                          const Divider(height: 1),
                       itemBuilder: (context, index) {
                         final e = entries[index];
                         return ListTile(

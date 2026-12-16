@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
 
 class MapsImportResult {
@@ -103,8 +104,7 @@ class MapsImportService {
       lng = double.tryParse(dataMatch.group(2)!);
     }
     if (lat == null || lng == null) {
-      final atMatch =
-          RegExp(r'@(-?[0-9.]+),(-?[0-9.]+)').firstMatch(uri.path);
+      final atMatch = RegExp(r'@(-?[0-9.]+),(-?[0-9.]+)').firstMatch(uri.path);
       if (atMatch != null) {
         lat = double.tryParse(atMatch.group(1)!);
         lng = double.tryParse(atMatch.group(2)!);
@@ -112,9 +112,8 @@ class MapsImportService {
     }
 
     // 店名／地址來源：q 參數優先，其次 /maps/place/<名稱>/
-    var rawText = uri.queryParameters['q'] ??
-        uri.queryParameters['query'] ??
-        '';
+    var rawText =
+        uri.queryParameters['q'] ?? uri.queryParameters['query'] ?? '';
     if (rawText.isEmpty) {
       final segments = uri.pathSegments;
       final placeIndex = segments.indexOf('place');
@@ -132,9 +131,15 @@ class MapsImportService {
 
     final split = splitNameAddress(Uri.decodeComponent(rawText));
     if (split.name.isEmpty) warnings.add('連結裡找不到店名，請手動填寫。');
-    if (split.address.isEmpty) warnings.add('連結裡找不到地址，儲存時會用店名嘗試定位。');
-    if (lat == null || lng == null) {
-      warnings.add('連結裡沒有座標，儲存時會依地址自動定位。');
+    if (split.address.isEmpty) {
+      warnings.add('連結裡找不到地址，請手動補地址或座標，儲存時有地址會自動定位。');
+    }
+    if (!hasValidCoordinates(lat, lng)) {
+      lat = null;
+      lng = null;
+      warnings.add('連結裡沒有可用座標，儲存時會依地址自動定位，定位不到可手動填座標。');
+    } else {
+      warnings.add('連結含座標，已填入緯度／經度欄位。');
     }
     warnings.add('電話、營業時間與分類無法從連結取得，請確認後補上。');
 

@@ -1,3 +1,5 @@
+import '../utils/coordinates.dart';
+
 /// 網路匯入請求
 class WebImportRequest {
   /// 縣市，空字串代表不限縣市
@@ -62,6 +64,9 @@ class WebImportCandidate {
   final double? latitude;
   final double? longitude;
 
+  /// 加入收藏前已依地址嘗試補座標的時間（失敗也記錄，避免立刻重查）
+  final DateTime? coordinateLookupAt;
+
   const WebImportCandidate({
     required this.name,
     this.category = '美食',
@@ -76,7 +81,33 @@ class WebImportCandidate {
     this.sourceUrl = '',
     this.latitude,
     this.longitude,
+    this.coordinateLookupAt,
   });
+
+  bool get hasCoordinates => hasValidCoordinates(latitude, longitude);
+
+  WebImportCandidate copyWith({
+    double? latitude,
+    double? longitude,
+    DateTime? coordinateLookupAt,
+  }) {
+    return WebImportCandidate(
+      name: name,
+      category: category,
+      county: county,
+      district: district,
+      address: address,
+      phone: phone,
+      hours: hours,
+      notes: notes,
+      sourceType: sourceType,
+      sourceName: sourceName,
+      sourceUrl: sourceUrl,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      coordinateLookupAt: coordinateLookupAt ?? this.coordinateLookupAt,
+    );
+  }
 
   String get region => '$county$district';
 
@@ -91,6 +122,10 @@ class WebImportCandidate {
   factory WebImportCandidate.fromJson(Map<String, dynamic> json) {
     double? parseDouble(Object? value) =>
         value is num ? value.toDouble() : double.tryParse('${value ?? ''}');
+    final parsedLatitude = parseDouble(json['latitude']);
+    final parsedLongitude = parseDouble(json['longitude']);
+    final validCoordinates =
+        hasValidCoordinates(parsedLatitude, parsedLongitude);
     return WebImportCandidate(
       name: json['name']?.toString() ?? '',
       category: json['category']?.toString() ?? '美食',
@@ -103,8 +138,10 @@ class WebImportCandidate {
       sourceType: json['sourceType']?.toString() ?? '',
       sourceName: json['sourceName']?.toString() ?? '',
       sourceUrl: json['sourceUrl']?.toString() ?? '',
-      latitude: parseDouble(json['latitude']),
-      longitude: parseDouble(json['longitude']),
+      latitude: validCoordinates ? parsedLatitude : null,
+      longitude: validCoordinates ? parsedLongitude : null,
+      coordinateLookupAt:
+          DateTime.tryParse(json['coordinateLookupAt']?.toString() ?? ''),
     );
   }
 }

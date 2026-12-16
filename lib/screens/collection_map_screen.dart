@@ -4,8 +4,11 @@ import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/place.dart';
+import '../services/coordinate_backfill_service.dart';
+import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../utils/region_scope.dart';
+import '../widgets/coordinate_backfill_button.dart';
 
 /// 分類對應的可愛圖標與顏色（圖標形狀不同，不只靠顏色區分）
 const Map<String, ({IconData icon, Color color})> kCategoryMarkers = {
@@ -113,10 +116,14 @@ class CollectionMapScreen extends StatefulWidget {
     super.key,
     required this.repository,
     required this.onEdit,
+    this.active = true,
   });
 
   final PlaceRepository repository;
   final void Function(Place place) onEdit;
+
+  /// 是否為目前顯示的分頁；切到收藏地圖時自動補齊有地址無座標的收藏。
+  final bool active;
 
   @override
   State<CollectionMapScreen> createState() => _CollectionMapScreenState();
@@ -135,6 +142,60 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
 
   /// 上次自動縮放對應的顯示集合，避免使用者拖地圖後被拉回去。
   String _fittedSignature = '';
+
+  bool _backfilling = false;
+  bool _autoBackfillDone = false;
+  String? _backfillMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _autoBackfill());
+    }
+  }
+
+  @override
+  void didUpdateWidget(CollectionMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _autoBackfill());
+    }
+  }
+
+  /// 開啟收藏地圖時，自動批次補「有地址、無座標」收藏的座標。
+  /// 單次上限 20 間；成功寫回本機，失敗記錄時間不每次重查。
+  Future<void> _autoBackfill() async {
+    if (!mounted || _backfilling || _autoBackfillDone) return;
+    final needs = widget.repository.places
+        .where(CoordinateBackfillService.needsAutoBackfill)
+        .length;
+    if (needs == 0) {
+      _autoBackfillDone = true;
+      return;
+    }
+    _autoBackfillDone = true;
+    setState(() {
+      _backfilling = true;
+      _backfillMessage = '正在依地址補座標（$needs 間）…';
+    });
+    final service = CoordinateBackfillService(GeocodingService());
+    final result = await service.backfill(
+      widget.repository.places,
+      onProgress: (done, total) {
+        if (mounted && total > 0) {
+          setState(() => _backfillMessage = '依地址補座標中 $done/$total…');
+        }
+      },
+    );
+    await widget.repository.updateMany(result.updatedPlaces);
+    if (!mounted) return;
+    setState(() {
+      _backfilling = false;
+      _backfillMessage = result.summary;
+      _fittedSignature = ''; // 補到座標後重新縮放涵蓋
+    });
+  }
 
   void _scheduleFit(List<Place> visibleOnMap) {
     final signature = '${_applied.summary}|${_applied.mode.name}|'
@@ -250,7 +311,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     showModalBottomSheet<void>(
       context: context,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -261,23 +322,31 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                 style: Theme.of(sheetContext).textTheme.titleMedium,
               ),
               const SizedBox(height: 6),
-              const Text('這些收藏還沒有座標，未顯示在地圖上。點店名編輯，補地址或重新定位：'),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final place in noCoordinate)
-                    ActionChip(
-                      avatar: const Icon(Icons.location_off_outlined, size: 16),
-                      label: Text(place.name),
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        widget.onEdit(place);
-                      },
-                    ),
-                ],
+              const Text(
+                '這些收藏還沒有座標，未顯示在地圖上。'
+                '有地址的可按「補齊座標」依地址定位；'
+                '沒有地址的請點店名編輯，補地址或手動填緯度／經度。',
               ),
+              const SizedBox(height: 12),
+              CoordinateBackfillButton(repository: widget.repository),
+              const SizedBox(height: 12),
+              for (final place in noCoordinate)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.location_off_outlined),
+                  title: Text(place.name),
+                  subtitle: Text(
+                    place.address.trim().isNotEmpty
+                        ? '地址：${place.address}\n尚無座標，可補齊或編輯手動填座標'
+                        : '沒有地址也沒有座標，請編輯補地址或座標',
+                  ),
+                  isThreeLine: true,
+                  trailing: const Icon(Icons.edit_outlined),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    widget.onEdit(place);
+                  },
+                ),
             ],
           ),
         ),
@@ -375,6 +444,38 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                   noCoordinate: noCoordinate,
                 ),
         ),
+        if (_backfillMessage != null && selected == null)
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: 12,
+            child: Card(
+              elevation: 4,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                child: Row(
+                  children: [
+                    if (_backfilling) ...[
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(child: Text(_backfillMessage!)),
+                    if (!_backfilling)
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        tooltip: '關閉提示',
+                        onPressed: () =>
+                            setState(() => _backfillMessage = null),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         // 縮放按鈕（右側，不擋圖標與小卡）
         Positioned(
           right: 12,
@@ -412,7 +513,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
         else if (!_controlsExpanded && visibleOnMap.isEmpty)
           _MapNotice(
             text: '這個範圍的 ${visible.length} 間收藏都還沒有座標，'
-                '無法顯示在地圖上。點上方「無座標」店名編輯，補上地址或重新定位。',
+                '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」編輯補地址／手動填座標。',
           ),
         if (selected != null)
           Positioned(
@@ -574,6 +675,19 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                   ),
               ],
             ),
+            if (allPlaces.any((p) => !p.hasCoordinates)) ...[
+              const SizedBox(height: 12),
+              Text(
+                '有 ${allPlaces.where((p) => !p.hasCoordinates).length} 間尚無座標，'
+                '有地址的可自動補座標後標示；沒有地址的請編輯補地址或座標。',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: CoordinateBackfillButton(repository: widget.repository),
+              ),
+            ],
             const SizedBox(height: 12),
             Row(
               children: [
@@ -664,6 +778,11 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                       label: Text('無座標 ${noCoordinate.length} 間'),
                       visualDensity: VisualDensity.compact,
                       onPressed: () => _showNoCoordinateSheet(noCoordinate),
+                    ),
+                    const SizedBox(width: 8),
+                    CoordinateBackfillButton(
+                      repository: widget.repository,
+                      compact: true,
                     ),
                   ],
                 ],
@@ -779,8 +898,18 @@ class _SelectedPlaceCard extends StatelessWidget {
                 ),
               ],
             ),
-            if (place.address.isNotEmpty)
-              _InfoRow(icon: Icons.place_outlined, text: place.address),
+            _InfoRow(
+              icon: Icons.place_outlined,
+              text: place.address.isNotEmpty
+                  ? '地址：${place.address}'
+                  : '地址：未填（編輯可補地址）',
+            ),
+            _InfoRow(
+              icon: Icons.pin_drop_outlined,
+              text: place.hasCoordinates
+                  ? '座標：${place.coordinateLabel}'
+                  : '座標：尚無（補齊座標或編輯手動填）',
+            ),
             if (place.hours.isNotEmpty)
               _InfoRow(icon: Icons.schedule_outlined, text: place.hours),
             if (place.sourceLabel.isNotEmpty)

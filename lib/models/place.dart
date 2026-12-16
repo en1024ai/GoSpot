@@ -1,3 +1,5 @@
+import '../utils/coordinates.dart';
+
 /// 收藏分類
 const List<String> kCategories = ['美食', '咖啡', '景點', '其他'];
 
@@ -48,8 +50,16 @@ class Place {
   final String sourceUrl;
   final String sourceName;
   final String sourceType;
+
+  /// 地圖標示座標（緯度）；null 代表尚未定位
   final double? latitude;
+
+  /// 地圖標示座標（經度）；null 代表尚未定位
   final double? longitude;
+
+  /// 最近一次依地址自動補座標的時間；失敗也記錄，避免每次開地圖重查。
+  /// 手動按「補齊座標」仍可重試；地址變更時表單會清除此紀錄。
+  final DateTime? coordinateLookupAt;
 
   /// 到訪次數（0 代表未到訪，不可為負數）
   final int visitCount;
@@ -73,13 +83,22 @@ class Place {
     this.sourceType = '',
     this.latitude,
     this.longitude,
+    this.coordinateLookupAt,
     this.visitCount = 0,
     this.lastVisitedAt,
     required this.createdAt,
     required this.updatedAt,
   });
 
-  bool get hasCoordinates => latitude != null && longitude != null;
+  bool get hasCoordinates => hasValidCoordinates(latitude, longitude);
+
+  /// 有地址、沒座標，可以依地址自動補座標
+  bool get canGeocodeFromAddress =>
+      !hasCoordinates && address.trim().isNotEmpty;
+
+  /// 座標顯示文字，例如「22.620000, 120.310000」；無座標回傳空字串
+  String get coordinateLabel =>
+      hasCoordinates ? CoordinatePair(latitude!, longitude!).label : '';
 
   bool get hasVisited => visitCount > 0;
 
@@ -153,6 +172,8 @@ class Place {
     double? latitude,
     double? longitude,
     bool clearCoordinates = false,
+    DateTime? coordinateLookupAt,
+    bool clearCoordinateLookupAt = false,
     int? visitCount,
     DateTime? lastVisitedAt,
     bool clearLastVisitedAt = false,
@@ -172,6 +193,9 @@ class Place {
       sourceType: sourceType ?? this.sourceType,
       latitude: clearCoordinates ? null : (latitude ?? this.latitude),
       longitude: clearCoordinates ? null : (longitude ?? this.longitude),
+      coordinateLookupAt: clearCoordinateLookupAt
+          ? null
+          : (coordinateLookupAt ?? this.coordinateLookupAt),
       visitCount: (visitCount ?? this.visitCount) < 0
           ? 0
           : (visitCount ?? this.visitCount),
@@ -196,6 +220,7 @@ class Place {
         'sourceType': sourceType,
         'latitude': latitude,
         'longitude': longitude,
+        'coordinateLookupAt': coordinateLookupAt?.toIso8601String(),
         'visitCount': visitCount,
         'lastVisitedAt': lastVisitedAt?.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
@@ -213,6 +238,11 @@ class Place {
           value is num ? value.toInt() : int.tryParse('${value ?? ''}');
       return (parsed == null || parsed < 0) ? 0 : parsed;
     }
+
+    final parsedLatitude = parseDouble(json['latitude']);
+    final parsedLongitude = parseDouble(json['longitude']);
+    final validCoordinates =
+        hasValidCoordinates(parsedLatitude, parsedLongitude);
     return Place(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
@@ -225,8 +255,11 @@ class Place {
       sourceUrl: json['sourceUrl']?.toString() ?? '',
       sourceName: json['sourceName']?.toString() ?? '',
       sourceType: json['sourceType']?.toString() ?? '',
-      latitude: parseDouble(json['latitude']),
-      longitude: parseDouble(json['longitude']),
+      // 舊資料沒有座標欄位或座標不完整/超出範圍：視為未定位，不猜測。
+      latitude: validCoordinates ? parsedLatitude : null,
+      longitude: validCoordinates ? parsedLongitude : null,
+      coordinateLookupAt:
+          DateTime.tryParse(json['coordinateLookupAt']?.toString() ?? ''),
       visitCount: parseVisitCount(json['visitCount']),
       lastVisitedAt: DateTime.tryParse(json['lastVisitedAt']?.toString() ?? ''),
       createdAt: parseDate(json['createdAt']),

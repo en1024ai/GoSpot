@@ -4,6 +4,7 @@ import '../models/place.dart';
 import '../services/geocoding_service.dart';
 import '../services/maps_import_service.dart';
 import '../services/place_repository.dart';
+import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
 
 /// 新增／編輯收藏（整頁表單，上方取消／儲存）
@@ -34,13 +35,18 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
   final _notesController = TextEditingController();
   final _sourceUrlController = TextEditingController();
   final _sourceNameController = TextEditingController();
+  final _latitudeController = TextEditingController();
+  final _longitudeController = TextEditingController();
+  final _coordinatePairController = TextEditingController();
 
   String _category = '美食';
   String _sourceType = '';
   int _visitCount = 0;
   DateTime? _lastVisitedAt;
-  double? _latitude;
-  double? _longitude;
+
+  /// 進入表單時的座標，用來判斷使用者是否手動改過座標
+  double? _initialLatitude;
+  double? _initialLongitude;
   bool _importing = false;
   bool _saving = false;
   String? _importMessage;
@@ -56,9 +62,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     final place = widget.existing;
     if (place != null) {
       _nameController.text = place.name;
-      _category = kCategories.contains(place.category)
-          ? place.category
-          : '其他';
+      _category = kCategories.contains(place.category) ? place.category : '其他';
       _regionController.text = place.region;
       _addressController.text = place.address;
       _phoneController.text = place.phone;
@@ -66,11 +70,14 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       _notesController.text = place.notes;
       _sourceUrlController.text = place.sourceUrl;
       _sourceNameController.text = place.sourceName;
-      _sourceType = kSourceTypes.contains(place.sourceType)
-          ? place.sourceType
-          : '';
-      _latitude = place.latitude;
-      _longitude = place.longitude;
+      _sourceType =
+          kSourceTypes.contains(place.sourceType) ? place.sourceType : '';
+      _initialLatitude = place.hasCoordinates ? place.latitude : null;
+      _initialLongitude = place.hasCoordinates ? place.longitude : null;
+      if (place.hasCoordinates) {
+        _latitudeController.text = formatCoordinate(place.latitude!);
+        _longitudeController.text = formatCoordinate(place.longitude!);
+      }
       _visitCount = place.visitCount;
       _lastVisitedAt = place.lastVisitedAt;
     }
@@ -87,6 +94,9 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     _notesController.dispose();
     _sourceUrlController.dispose();
     _sourceNameController.dispose();
+    _latitudeController.dispose();
+    _longitudeController.dispose();
+    _coordinatePairController.dispose();
     super.dispose();
   }
 
@@ -112,8 +122,10 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
         if (result.region.isNotEmpty) _regionController.text = result.region;
         _sourceUrlController.text = result.sourceUrl;
         if (_sourceType.isEmpty) _sourceType = 'Google 地圖';
-        _latitude = result.latitude ?? _latitude;
-        _longitude = result.longitude ?? _longitude;
+        if (hasValidCoordinates(result.latitude, result.longitude)) {
+          _latitudeController.text = formatCoordinate(result.latitude!);
+          _longitudeController.text = formatCoordinate(result.longitude!);
+        }
         _importMessage = [
           '已自動填入，請確認各欄位後再儲存。',
           ...result.warnings,
@@ -145,31 +157,101 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       return;
     }
     setState(() {
-      _latitude = result.point.latitude;
-      _longitude = result.point.longitude;
+      _latitudeController.text = formatCoordinate(result.point.latitude);
+      _longitudeController.text = formatCoordinate(result.point.longitude);
     });
     _showMessage('已定位：${result.displayName}');
+  }
+
+  /// 把貼上的「22.62, 120.31」拆進緯度／經度欄位
+  void _applyCoordinatePair() {
+    final pair = parseCoordinatePair(_coordinatePairController.text);
+    if (pair == null) {
+      _showMessage('座標格式看不懂，請貼像「22.62, 120.31」這樣的緯度, 經度。');
+      return;
+    }
+    setState(() {
+      _latitudeController.text = formatCoordinate(pair.latitude);
+      _longitudeController.text = formatCoordinate(pair.longitude);
+    });
+    _showMessage('已拆入緯度／經度欄位：${pair.label}');
+  }
+
+  String? _validateLatitude(String? value) {
+    final text = value?.trim() ?? '';
+    final lngText = _longitudeController.text.trim();
+    if (text.isEmpty && lngText.isEmpty) return null; // 留白＝未定位，儲存時依地址補
+    if (text.isEmpty) return '請填緯度，或緯度經度都留白';
+    final parsed = double.tryParse(text);
+    if (!isValidLatitude(parsed)) return '緯度需在 -90 到 90 之間';
+    return null;
+  }
+
+  String? _validateLongitude(String? value) {
+    final text = value?.trim() ?? '';
+    final latText = _latitudeController.text.trim();
+    if (text.isEmpty && latText.isEmpty) return null;
+    if (text.isEmpty) return '請填經度，或緯度經度都留白';
+    final parsed = double.tryParse(text);
+    if (!isValidLongitude(parsed)) return '經度需在 -180 到 180 之間';
+    return null;
   }
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
 
-    var latitude = _latitude;
-    var longitude = _longitude;
     final address = _addressController.text.trim();
-    final addressChanged =
-        _isEdit && widget.existing!.address != address;
-    if ((latitude == null || longitude == null || addressChanged) &&
-        address.isNotEmpty) {
-      // 地址自動定位；定位不到就留白，不猜座標
+    final addressChanged = _isEdit && widget.existing!.address != address;
+    var latitude = double.tryParse(_latitudeController.text.trim());
+    var longitude = double.tryParse(_longitudeController.text.trim());
+    if (!hasValidCoordinates(latitude, longitude)) {
+      latitude = null;
+      longitude = null;
+    }
+    // 使用者手動改過座標就以手動值為準，不被地址定位覆蓋。
+    final manuallyEdited =
+        latitude != _initialLatitude || longitude != _initialLongitude;
+    DateTime? coordinateLookupAt = widget.existing?.coordinateLookupAt;
+    if (addressChanged && !manuallyEdited) {
+      // 地址換了、座標還是舊的：重新依新地址定位，失敗留白不猜。
+      latitude = null;
+      longitude = null;
+      coordinateLookupAt = null;
+    }
+    if (latitude == null && address.isNotEmpty) {
+      // 有地址沒座標：儲存時自動補座標；定位不到留白並提示可手動填。
       final result = await _geocoding.geocode(address);
+      coordinateLookupAt = DateTime.now();
       if (result != null) {
         latitude = result.point.latitude;
         longitude = result.point.longitude;
-      } else if (addressChanged) {
-        latitude = null;
-        longitude = null;
+      } else {
+        if (!mounted) return;
+        setState(() => _saving = false);
+        final saveAnyway = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('依地址定位不到座標'),
+            content: const Text(
+              '座標會先留白，地圖上暫時無法標示這間。'
+              '你可以回去手動填緯度／經度（或貼上「22.62, 120.31」），'
+              '也可以先儲存，之後在地圖按「補齊座標」再試。',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('回去填座標'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('先儲存'),
+              ),
+            ],
+          ),
+        );
+        if (saveAnyway != true) return;
+        setState(() => _saving = true);
       }
     }
 
@@ -180,9 +262,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
 
     final now = DateTime.now();
     // 到訪次數：歸零清除最近日期；由 0 改成有次數且無日期時記為今天。
-    final lastVisitedAt = _visitCount == 0
-        ? null
-        : (_lastVisitedAt ?? now);
+    final lastVisitedAt = _visitCount == 0 ? null : (_lastVisitedAt ?? now);
     final place = Place(
       id: widget.existing?.id ?? widget.repository.newId(),
       name: _nameController.text.trim(),
@@ -197,6 +277,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       sourceType: _sourceType,
       latitude: latitude,
       longitude: longitude,
+      coordinateLookupAt: coordinateLookupAt,
       visitCount: _visitCount,
       lastVisitedAt: lastVisitedAt,
       createdAt: widget.existing?.createdAt ?? now,
@@ -323,8 +404,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                 for (final c in kCategories)
                   DropdownMenuItem(value: c, child: Text(c)),
               ],
-              onChanged: (value) =>
-                  setState(() => _category = value ?? '美食'),
+              onChanged: (value) => setState(() => _category = value ?? '美食'),
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -339,22 +419,104 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
               controller: _addressController,
               decoration: const InputDecoration(labelText: '地址'),
             ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _latitude != null && _longitude != null
-                        ? '座標：${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}'
-                        : '尚無座標，儲存時會依地址自動定位',
-                  ),
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '座標（地圖標示用）',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      '留白表示未定位：有地址時儲存會自動補座標，'
+                      '定位不到可手動填。地圖標示需要座標，地址會一起顯示在小卡。',
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: _latitudeController,
+                            decoration: const InputDecoration(
+                              labelText: '緯度',
+                              hintText: '例如 22.62',
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            validator: _validateLatitude,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextFormField(
+                            controller: _longitudeController,
+                            decoration: const InputDecoration(
+                              labelText: '經度',
+                              hintText: '例如 120.31',
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                            validator: _validateLongitude,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _coordinatePairController,
+                            decoration: const InputDecoration(
+                              labelText: '貼上座標',
+                              hintText: '例如 22.62, 120.31',
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                              signed: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: _saving ? null : _applyCoordinatePair,
+                          child: const Text('拆入欄位'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _saving ? null : _relocate,
+                          icon: const Icon(Icons.my_location_outlined),
+                          label: const Text('依地址重新定位'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _saving
+                              ? null
+                              : () => setState(() {
+                                    _latitudeController.clear();
+                                    _longitudeController.clear();
+                                    _coordinatePairController.clear();
+                                  }),
+                          icon: const Icon(Icons.location_off_outlined),
+                          label: const Text('清除座標'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                TextButton.icon(
-                  onPressed: _saving ? null : _relocate,
-                  icon: const Icon(Icons.my_location_outlined),
-                  label: const Text('重新定位'),
-                ),
-              ],
+              ),
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -468,8 +630,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                 DropdownMenuItem(value: 'Google 地圖', child: Text('Google 地圖')),
                 DropdownMenuItem(value: '其他', child: Text('其他')),
               ],
-              onChanged: (value) =>
-                  setState(() => _sourceType = value ?? ''),
+              onChanged: (value) => setState(() => _sourceType = value ?? ''),
             ),
             if (_isEdit) ...[
               const SizedBox(height: 24),
