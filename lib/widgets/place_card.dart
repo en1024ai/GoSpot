@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/place.dart';
 import '../utils/distance.dart';
+import 'source_url_actions.dart';
 
 class PlaceCard extends StatelessWidget {
   const PlaceCard({
@@ -60,6 +61,7 @@ class PlaceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final sourceUrl = place.sourceUrl.trim();
     return Card(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
@@ -250,16 +252,37 @@ class PlaceCard extends StatelessWidget {
                           ? '尚無座標，地圖暫時無法標示（按「補齊座標」依地址定位，或編輯手動填座標）'
                           : '尚無座標也沒有地址，地圖無法標示（編輯補地址或座標）',
                     ),
-                  if (place.sourceUrl.isNotEmpty)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () {
-                          final uri = Uri.tryParse(place.sourceUrl);
-                          if (uri != null) _launch(context, uri);
-                        },
-                        icon: const Icon(Icons.link_outlined),
-                        label: const Text('原始介紹連結'),
+                  if (sourceUrl.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => showSourceUrlActions(context, sourceUrl),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.link_outlined,
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '來源連結：$sourceUrl',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.primary,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                 ],

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -11,6 +10,7 @@ import '../services/place_repository.dart';
 import '../utils/region_scope.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
+import '../widgets/source_url_actions.dart';
 
 /// 分類對應的可愛圖標與顏色（圖標形狀不同，不只靠顏色區分）
 const Map<String, ({IconData icon, Color color})> kCategoryMarkers = {
@@ -364,71 +364,8 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
   }
 
   /// 點擊來源連結時彈出操作選單：複製網址 或 直接開啟連結。
-  Future<void> _showSourceUrlActions(String rawUrl) async {
-    final url = rawUrl.trim();
-    if (url.isEmpty) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '來源連結',
-                    style: Theme.of(sheetContext).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    url,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(sheetContext).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.copy_outlined),
-              title: const Text('複製網址'),
-              onTap: () async {
-                Navigator.of(sheetContext).pop();
-                await Clipboard.setData(ClipboardData(text: url));
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('已複製來源網址')),
-                );
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.open_in_new_outlined),
-              title: const Text('直接開啟連結'),
-              onTap: () async {
-                Navigator.of(sheetContext).pop();
-                final uri = Uri.tryParse(url);
-                final ok = uri != null &&
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                if (!ok && mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('無法開啟這個連結')),
-                  );
-                }
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-  }
+  Future<void> _showSourceUrlActions(String rawUrl) =>
+      showSourceUrlActions(context, rawUrl);
 
   void _showNoCoordinateSheet(List<Place> noCoordinate) {
     showModalBottomSheet<void>(

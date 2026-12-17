@@ -7,6 +7,8 @@ import '../services/place_repository.dart';
 import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
 import '../widgets/bottom_safe.dart';
+import '../widgets/maps_webview_importer.dart';
+import '../widgets/source_url_actions.dart';
 
 /// 新增／編輯收藏（整頁表單，上方取消／儲存）
 class PlaceFormScreen extends StatefulWidget {
@@ -60,6 +62,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
   @override
   void initState() {
     super.initState();
+    _sourceUrlController.addListener(_onSourceUrlChanged);
     final place = widget.existing;
     if (place != null) {
       _nameController.text = place.name;
@@ -84,8 +87,13 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     }
   }
 
+  void _onSourceUrlChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    _sourceUrlController.removeListener(_onSourceUrlChanged);
     _importController.dispose();
     _nameController.dispose();
     _regionController.dispose();
@@ -101,7 +109,29 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     super.dispose();
   }
 
-  Future<void> _runImport() async {
+  void _applyImportResult(MapsImportResult result) {
+    setState(() {
+      if (result.name.isNotEmpty) _nameController.text = result.name;
+      if (result.address.isNotEmpty) {
+        _addressController.text = result.address;
+      }
+      if (result.region.isNotEmpty) _regionController.text = result.region;
+      if (result.phone.isNotEmpty) _phoneController.text = result.phone;
+      if (result.hours.isNotEmpty) _hoursController.text = result.hours;
+      _sourceUrlController.text = result.sourceUrl;
+      if (_sourceType.isEmpty) _sourceType = 'Google 地圖';
+      if (hasValidCoordinates(result.latitude, result.longitude)) {
+        _latitudeController.text = formatCoordinate(result.latitude!);
+        _longitudeController.text = formatCoordinate(result.longitude!);
+      }
+      _importMessage = [
+        '已自動填入，請確認各欄位後再儲存。',
+        ...result.warnings,
+      ].join('\n');
+    });
+  }
+
+  Future<void> _runImport({bool quickHttpOnly = false}) async {
     final text = _importController.text.trim();
     if (text.isEmpty) {
       setState(() => _importMessage = '請先貼上 Google 地圖分享連結。');
@@ -112,26 +142,30 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       _importMessage = null;
     });
     try {
-      final result = await _mapsImport.importFromText(text);
+      final extracted = MapsImportService.extractUrlAndShareText(text);
+      MapsImportResult? result;
+
+      // 行動裝置預設使用 WebView 完整解析（可取得店名、地址、精準座標、電話、營業時間）
+      if (!quickHttpOnly && MapsWebViewImporter.isSupported) {
+        final outcome = await MapsWebViewImporter.import(
+          context,
+          url: extracted.url,
+          shareText: extracted.shareText,
+        );
+        if (!mounted) return;
+        if (outcome.cancelled) {
+          setState(() => _importMessage = '已取消匯入。');
+          return;
+        }
+        if (outcome.result != null && outcome.result!.hasAnyInfo) {
+          result = outcome.result;
+        }
+      }
+
+      // 若為桌面平台、使用者點選快速解析，或 WebView 未抓到資料，自動改用 HTTP 解析備援
+      result ??= await _mapsImport.importFromText(text);
       if (!mounted) return;
-      setState(() {
-        // 只填入抓到的值，不覆蓋使用者已輸入的欄位（抓到新值時以匯入為準的欄位除外）
-        if (result.name.isNotEmpty) _nameController.text = result.name;
-        if (result.address.isNotEmpty) {
-          _addressController.text = result.address;
-        }
-        if (result.region.isNotEmpty) _regionController.text = result.region;
-        _sourceUrlController.text = result.sourceUrl;
-        if (_sourceType.isEmpty) _sourceType = 'Google 地圖';
-        if (hasValidCoordinates(result.latitude, result.longitude)) {
-          _latitudeController.text = formatCoordinate(result.latitude!);
-          _longitudeController.text = formatCoordinate(result.longitude!);
-        }
-        _importMessage = [
-          '已自動填入，請確認各欄位後再儲存。',
-          ...result.warnings,
-        ].join('\n');
-      });
+      _applyImportResult(result);
     } on MapsImportException catch (e) {
       if (mounted) setState(() => _importMessage = e.message);
     } catch (e) {
@@ -250,7 +284,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
             content: const Text(
               '座標會先留白，地圖上暫時無法標示這間。'
               '你可以回去手動填緯度／經度（或貼上「22.62, 120.31」），'
-              '也可以先儲存，之後在地圖按「補齊座標」再試。',
+              '也可以先儲存，之後在地圖按「補齊座標」或點地圖標記。',
             ),
             actions: [
               TextButton(
@@ -339,6 +373,9 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sourceUrl = _sourceUrlController.text.trim();
+    final theme = Theme.of(context);
+
     return Scaffold(
       appBar: AppBar(
         leading: TextButton(
@@ -373,7 +410,12 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                   children: [
                     Text(
                       '用 Google 地圖網址匯入',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '透過內建瀏覽器完整讀取店名、地址、精準座標、電話與營業時間。',
+                      style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 8),
                     TextField(
@@ -385,16 +427,30 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                       maxLines: 3,
                     ),
                     const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _importing ? null : _runImport,
-                      icon: _importing
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_fix_high_outlined),
-                      label: Text(_importing ? '匯入中…' : '自動填入'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _importing ? null : () => _runImport(),
+                          icon: _importing
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.auto_fix_high_outlined),
+                          label: Text(_importing ? '匯入中…' : '自動填入'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _importing
+                              ? null
+                              : () => _runImport(quickHttpOnly: true),
+                          icon: const Icon(Icons.bolt_outlined),
+                          label: const Text('快速解析'),
+                        ),
+                      ],
                     ),
                     if (_importMessage != null) ...[
                       const SizedBox(height: 12),
@@ -443,7 +499,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                   children: [
                     Text(
                       '座標（地圖標示用）',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: 4),
                     const Text(
@@ -546,6 +602,8 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                 labelText: '營業時間',
                 hintText: '例如：11:00–21:00',
               ),
+              minLines: 1,
+              maxLines: 4,
             ),
             const SizedBox(height: 16),
             Card(
@@ -556,7 +614,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                   children: [
                     Text(
                       '到訪次數',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -584,7 +642,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           child: Text(
                             '$_visitCount 次',
-                            style: Theme.of(context).textTheme.titleLarge,
+                            style: theme.textTheme.titleLarge,
                           ),
                         ),
                         IconButton.filledTonal(
@@ -621,9 +679,66 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _sourceUrlController,
-              decoration: const InputDecoration(labelText: '來源連結'),
+              decoration: InputDecoration(
+                labelText: '來源連結',
+                hintText: '貼上 Google 地圖、部落格、IG、FB 或 YouTube 連結',
+                suffixIcon: sourceUrl.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.open_in_new_outlined),
+                        tooltip: '複製網址或直接開啟連結',
+                        onPressed: () =>
+                            showSourceUrlActions(context, sourceUrl),
+                      ),
+              ),
               keyboardType: TextInputType.url,
             ),
+            if (sourceUrl.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => showSourceUrlActions(context, sourceUrl),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.link,
+                            size: 18,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              sourceUrl,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: theme.colorScheme.primary,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '（點選複製／開啟）',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _sourceNameController,

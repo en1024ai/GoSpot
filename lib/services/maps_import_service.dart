@@ -32,6 +32,13 @@ class MapsImportResult {
     required this.warnings,
     this.isViewportCoordinate = false,
   });
+
+  bool get hasAnyInfo =>
+      name.isNotEmpty ||
+      address.isNotEmpty ||
+      phone.isNotEmpty ||
+      hours.isNotEmpty ||
+      hasValidCoordinates(latitude, longitude);
 }
 
 class MapsImportException implements Exception {
@@ -41,11 +48,11 @@ class MapsImportException implements Exception {
   String toString() => message;
 }
 
-/// Google 地圖分享連結匯入（免 API key 方案）。
+/// Google 地圖分享連結匯入（免 API key：支援 WebView 完整解析與 HTTP 快速備援）。
 ///
-/// 資料來源依序：手動追蹤轉址鏈的每一跳網址、目標頁面的 meta/title/單店靜態圖座標、
+/// 資料來源依序：WebView 完整渲染頁面的最終網址與 DOM（店名、地址、電話、營業時間、精準圖釘座標），
+/// 或 HTTP 手動追蹤轉址鏈的每一跳網址、目標頁面 meta/title/單店靜態圖座標、
 /// 以及分享文字本身（iPhone/Android 分享常含店名＋地址＋連結）。
-/// 電話與營業時間會盡力從靜態 HTML 擷取，若 Google 頁面未提供則留白不捏造。
 class MapsImportService {
   MapsImportService({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
@@ -93,36 +100,213 @@ class MapsImportService {
     r'(?:[\u4e00-\u9fff]{1,4}[區鄉鎮市])?',
   );
 
-  Future<MapsImportResult> importFromText(String text) async {
+  /// 從使用者貼上的文字中抽出並驗證 Google 地圖連結與其餘分享文字。
+  static ({String url, String shareText}) extractUrlAndShareText(String text) {
     // 僅還原同一行內被水平空白斷開的短連結，避免跨換行誤把下一行郵遞區號/店名黏進網址
-    text = text.replaceAllMapped(
+    var normalized = text.replaceAllMapped(
       RegExp(r'(maps\.app\.goo\.gl/[A-Za-z0-9_-]+)[ \t]+(\?[^\s]*)'),
       (m) => '${m.group(1)}${m.group(2)}',
     );
-    text = text.replaceAllMapped(
+    normalized = normalized.replaceAllMapped(
       RegExp(
         r'(maps\.app\.goo\.gl/([A-Za-z0-9_-]{1,14}))[ \t]+([A-Za-z0-9_-]+(?:\?[^\s]*)?)(?=\s|$)',
       ),
       (m) => '${m.group(1)}${m.group(3)}',
     );
 
-    final match = _urlPattern.firstMatch(text.trim());
+    final match = _urlPattern.firstMatch(normalized.trim());
     if (match == null) {
       throw const MapsImportException(
         '找不到連結。請在 Google 地圖打開店家，按「分享」複製連結，'
         '整段貼上（連同店名地址一起貼也可以）。',
       );
     }
-    var url = match.group(0)!.replaceAll(RegExp(r'[)\]」』。.,，]+$'), '');
+    final url = match.group(0)!.replaceAll(RegExp(r'[)\]」』。.,，]+$'), '');
     if (!isGoogleMapsUrl(url)) {
       throw const MapsImportException(
         '這不是 Google 地圖連結。請在 Google 地圖按「分享」複製連結再貼上；'
         '若是店家官網或部落格連結，請改用手動填寫。',
       );
     }
+    final shareText = normalized.replaceAll(match.group(0)!, '').trim();
+    return (url: url, shareText: shareText);
+  }
 
-    // 分享文字裡的店名/地址（連結以外的行）
-    final shareText = text.replaceAll(match.group(0)!, '').trim();
+  /// 將 WebView 渲染完成後擷取的網址與頁面 DOM 資料整合清理成標準 MapsImportResult。
+  static MapsImportResult buildResultFromWebView({
+    required String sourceUrl,
+    required String finalUrl,
+    String shareText = '',
+    String rawName = '',
+    String rawAddress = '',
+    String rawPhone = '',
+    String rawHours = '',
+    String pageTitle = '',
+    String ogTitle = '',
+    String ogImage = '',
+    String canonicalUrl = '',
+    String pinUrl = '',
+  }) {
+    MapsImportResult? merged;
+    void mergeIn(MapsImportResult candidate) {
+      merged = merged == null ? candidate : _mergeStatic(merged!, candidate);
+    }
+
+    // 1. 先從 DOM 擷取的結構化欄位建立結果（完整度與精準度最高）
+    final domNameRaw = rawName.trim();
+    final domAddrRaw = _cleanDomAddress(rawAddress);
+    final domNameSplit = _smartSplitNameAddress(domNameRaw);
+    final domAddrSplit = _smartSplitNameAddress(domAddrRaw);
+
+    var domName = !_isBoilerplateTitle(domNameSplit.name)
+        ? domNameSplit.name
+        : (!_isBoilerplateTitle(domNameRaw) ? domNameRaw : '');
+    var domAddr = domAddrSplit.address.isNotEmpty
+        ? domAddrSplit.address
+        : (domAddrRaw.isNotEmpty ? domAddrRaw : domNameSplit.address);
+    if (domName.isEmpty && domAddrSplit.name.isNotEmpty) {
+      domName = domAddrSplit.name;
+    }
+
+    final domPhone = _cleanDomPhone(rawPhone);
+    final domHours = _cleanDomHours(rawHours);
+
+    mergeIn(
+      MapsImportResult(
+        name: domName,
+        address: domAddr,
+        region: _deriveRegionSafe(domAddr),
+        phone: domPhone,
+        hours: domHours,
+        latitude: null,
+        longitude: null,
+        sourceUrl: sourceUrl,
+        warnings: const [],
+      ),
+    );
+
+    // 2. 解析最終網址與頁面內找到的 pinUrl / canonicalUrl（取得精準 !8m2!3d!4d 座標與補缺）
+    for (final candidateUrl in [finalUrl, pinUrl, canonicalUrl, sourceUrl]) {
+      final uri = Uri.tryParse(candidateUrl.trim());
+      if (uri != null && uri.hasScheme) {
+        mergeIn(parseMapsUrl(uri, sourceUrl: sourceUrl));
+      }
+    }
+
+    // 3. 若 og:image 為高倍率 staticmap，可用作座標備援
+    if (ogImage.toLowerCase().contains('staticmap')) {
+      final coords = _parseStaticMapCoords(ogImage);
+      if (coords != null) {
+        final lat = double.tryParse(coords.lat);
+        final lng = double.tryParse(coords.lng);
+        if (_isUsableCoordinates(lat, lng)) {
+          mergeIn(
+            MapsImportResult(
+              name: '',
+              address: '',
+              region: '',
+              latitude: lat,
+              longitude: lng,
+              sourceUrl: sourceUrl,
+              warnings: const [],
+            ),
+          );
+        }
+      }
+    }
+
+    // 4. 用 og:title / document.title 補店名與地址
+    for (final titleText in [ogTitle, pageTitle]) {
+      final cleaned = titleText
+          .replaceAll(RegExp(r'\s*[-–—|]\s*Google\s*(地圖|Maps).*$'), '')
+          .trim();
+      if (cleaned.isEmpty || _isBoilerplateTitle(cleaned)) continue;
+      final parts = cleaned.split(RegExp(r'\s*[·・]\s*'));
+      if (parts.length > 1) {
+        final first = parts.first.trim();
+        final restSplit = _smartSplitNameAddress(parts.sublist(1).join(' '));
+        mergeIn(
+          MapsImportResult(
+            name: _isBoilerplateTitle(first) ? '' : first,
+            address: restSplit.address,
+            region: restSplit.region,
+            latitude: null,
+            longitude: null,
+            sourceUrl: sourceUrl,
+            warnings: const [],
+          ),
+        );
+      } else {
+        final split = _smartSplitNameAddress(cleaned);
+        mergeIn(
+          MapsImportResult(
+            name: split.name,
+            address: split.address,
+            region: split.region,
+            latitude: null,
+            longitude: null,
+            sourceUrl: sourceUrl,
+            warnings: const [],
+          ),
+        );
+      }
+    }
+
+    // 5. 再用分享文字補缺
+    if (shareText.trim().isNotEmpty) {
+      mergeIn(_parseShareTextStatic(shareText, sourceUrl: sourceUrl));
+    }
+
+    return _finalizeResultStatic(merged!);
+  }
+
+  static String _cleanDomAddress(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return '';
+    text = text.replaceFirst(RegExp(r'^(?:地址|Address)\s*[:：]\s*', caseSensitive: false), '');
+    // 移除 Google Maps 圖示字元（Private Use Area Unicode）
+    text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '').trim();
+    text = text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    return text;
+  }
+
+  static String _cleanDomPhone(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return '';
+    text = text.replaceFirst(RegExp(r'^(?:phone:tel:|tel:|電話|Phone)\s*[:：]?\s*', caseSensitive: false), '');
+    text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '').trim();
+    final match = RegExp(
+      r'(\+?886[- ]?\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4}|0\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4})',
+    ).firstMatch(text);
+    if (match != null) {
+      return _normalizeTaiwanPhone(match.group(1)!);
+    }
+    return '';
+  }
+
+  static String _cleanDomHours(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return '';
+    text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '');
+    text = text.replaceFirst(RegExp(r'^(?:營業時間|Hours)\s*[:：]\s*', caseSensitive: false), '');
+    // 移除 Google Maps 常見尾端提示字
+    text = text.replaceAll(RegExp(r'隱藏本週營業時間|查看本週營業時間|建議修改時間|Hide open hours for the week|Suggest new hours'), '');
+    text = text.replaceAll(RegExp(r'\s*[;；]\s*'), '；');
+    text = text.replaceAll(RegExp(r'[\r\n]+'), '；');
+    text = text.replaceAll(RegExp(r'\s{2,}'), ' ');
+    text = text.replaceAll(RegExp(r'；{2,}'), '；');
+    text = text.replaceAll(RegExp(r'^[；、,.\s]+|[；、,.\s]+$'), '');
+    // 過長時避免塞入整頁雜訊
+    if (text.length > 260) {
+      text = text.substring(0, 260).trim();
+    }
+    return text;
+  }
+
+  Future<MapsImportResult> importFromText(String text) async {
+    final extracted = extractUrlAndShareText(text);
+    final url = extracted.url;
+    final shareText = extracted.shareText;
 
     final initialUri = Uri.parse(url);
     final initialParsed = parseMapsUrl(initialUri, sourceUrl: url);
@@ -142,7 +326,7 @@ class MapsImportService {
 
     MapsImportResult? merged;
     void mergeIn(MapsImportResult candidate) {
-      merged = merged == null ? candidate : _merge(merged!, candidate);
+      merged = merged == null ? candidate : _mergeStatic(merged!, candidate);
     }
 
     var resolvedBody = '';
@@ -160,24 +344,26 @@ class MapsImportService {
 
     // 用轉址頁面 HTML / meta / canonical / og:url 補齊店名、地址、精準座標、電話、營業時間
     if (resolvedBody.isNotEmpty) {
-      // 先解析 canonical / og:url（網址常帶精準 !8m2!3d!4d 與店名）
       for (final extra in _extractExtraUrls(resolvedBody)) {
         final extraUri = Uri.tryParse(_decodeEntities(extra));
         if (extraUri != null) {
-          result = _merge(result, parseMapsUrl(extraUri, sourceUrl: url));
+          result = _mergeStatic(result, parseMapsUrl(extraUri, sourceUrl: url));
         }
       }
-      result = _merge(result, parseMapsHtml(resolvedBody, sourceUrl: url));
+      result = _mergeStatic(result, parseMapsHtml(resolvedBody, sourceUrl: url));
     }
 
     // 再用分享文字補缺
     if (shareText.isNotEmpty &&
         (result.name.isEmpty || result.address.isEmpty)) {
-      result = _merge(result, _parseShareText(shareText, sourceUrl: url));
+      result = _mergeStatic(
+        result,
+        _parseShareTextStatic(shareText, sourceUrl: url),
+      );
     }
 
     // 最終清理：確保店名不會夾帶地址或系統英文簡介，且有地址就一定推導出地區
-    result = _finalizeResult(result);
+    result = _finalizeResultStatic(result);
 
     if (result.name.isEmpty &&
         result.address.isEmpty &&
@@ -193,7 +379,6 @@ class MapsImportService {
 
   static bool _isUsableCoordinates(double? lat, double? lng) {
     if (!hasValidCoordinates(lat, lng)) return false;
-    // 排除 (0, 0) 預設佔位座標
     if (lat!.abs() < 0.0001 && lng!.abs() < 0.0001) return false;
     return true;
   }
@@ -221,7 +406,6 @@ class MapsImportService {
     if (host == 'g.co' && uri.path.startsWith('/kgs/')) {
       return true;
     }
-    // google.com / www.google.com.tw / google.com.tw 等的 /maps 路徑
     final isGoogle = host == 'google.com' ||
         host.startsWith('google.') ||
         host.startsWith('www.google.');
@@ -243,7 +427,6 @@ class MapsImportService {
       var progressed = false;
       try {
         for (var hop = 0; hop < 8; hop++) {
-          // 遇到 Google 同意頁，直接抽出 continue 裡的真實目標網址繼續查
           if (current.host.toLowerCase().contains('consent.google.')) {
             final cont = current.queryParameters['continue'];
             final contUri = cont != null ? Uri.tryParse(cont) : null;
@@ -255,7 +438,6 @@ class MapsImportService {
               continue;
             }
           }
-          // Firebase Dynamic Link fallback 的 link 參數
           final nestedLink = current.queryParameters['link'];
           if (nestedLink != null) {
             final linkUri = Uri.tryParse(nestedLink);
@@ -384,8 +566,6 @@ class MapsImportService {
     return urls;
   }
 
-  /// 強化版店名／地址拆分：先用原本的 splitNameAddress，
-  /// 若仍殘留「郵遞區號／台灣／縣市地址＋店名」未拆開，再補用台灣地址規則拆開。
   static ({String name, String address, String region}) _smartSplitNameAddress(
     String raw,
   ) {
@@ -484,8 +664,7 @@ class MapsImportService {
     return m?.group(0) ?? '';
   }
 
-  MapsImportResult _merge(MapsImportResult a, MapsImportResult b) {
-    // 若 a.name 夾帶地址或為系統預設標題，而 b.name 是乾淨店名，優先採用 b.name
+  static MapsImportResult _mergeStatic(MapsImportResult a, MapsImportResult b) {
     final aValidName = a.name.isNotEmpty && !_isBoilerplateTitle(a.name);
     final bValidName = b.name.isNotEmpty && !_isBoilerplateTitle(b.name);
     String name;
@@ -506,7 +685,6 @@ class MapsImportService {
     final phone = a.phone.isNotEmpty ? a.phone : b.phone;
     final hours = a.hours.isNotEmpty ? a.hours : b.hours;
 
-    // 座標合併：精準圖釘永遠優先於鏡頭中心（@lat,lng）
     final aHasCoords = _isUsableCoordinates(a.latitude, a.longitude);
     final bHasCoords = _isUsableCoordinates(b.latitude, b.longitude);
     double? lat;
@@ -552,7 +730,7 @@ class MapsImportService {
     );
   }
 
-  MapsImportResult _finalizeResult(MapsImportResult raw) {
+  static MapsImportResult _finalizeResultStatic(MapsImportResult raw) {
     var name = raw.name.trim();
     var address = raw.address.trim();
     var region = raw.region.trim();
@@ -617,21 +795,28 @@ class MapsImportService {
       warnings.add(
         isViewport
             ? '已填入地圖視角座標（可能略有偏差），儲存後建議核對位置。'
-            : '已填入座標（緯度／經度）。',
+            : '已填入精準座標（緯度／經度）。',
       );
     } else {
       warnings.add('連結裡沒有可用座標，儲存時會依地址自動定位，定位不到可手動填座標。');
+    }
+    final filledExtras = <String>[
+      if (phone.isNotEmpty) '電話',
+      if (hours.isNotEmpty) '營業時間',
+    ];
+    if (filledExtras.isNotEmpty) {
+      warnings.add('已帶入${filledExtras.join('、')}，請確認無誤。');
     }
     final missingExtras = <String>[
       if (phone.isEmpty) '電話',
       if (hours.isEmpty) '營業時間',
       '分類',
     ];
-    warnings.add('${missingExtras.join('、')}無法從連結可靠取得，請確認後補上。');
+    warnings.add('${missingExtras.join('、')}請確認或手動補上。');
     return warnings;
   }
 
-  MapsImportResult _parseShareText(
+  static MapsImportResult _parseShareTextStatic(
     String shareText, {
     required String sourceUrl,
   }) {
@@ -651,7 +836,6 @@ class MapsImportService {
         name = split.name;
       }
     }
-    // 「店名 · 地址」一行格式
     if (address.isEmpty && lines.isNotEmpty) {
       final parts = lines.first.split(RegExp(r'\s*[·・|]\s*'));
       if (parts.length > 1) {
@@ -744,7 +928,6 @@ class MapsImportService {
       final segments = uri.pathSegments;
       final dirIndex = segments.indexOf('dir');
       if (dirIndex >= 0 && dirIndex + 2 < segments.length) {
-        // /maps/dir/起點/終點：優先取終點
         final dest = segments[dirIndex + 2].replaceAll('+', ' ').trim();
         if (dest.isNotEmpty &&
             !dest.startsWith('@') &&
@@ -766,7 +949,6 @@ class MapsImportService {
       }
     }
     rawText = _safeDecode(rawText).replaceAll('+', ' ').trim();
-    // 支援「loc:22.62,120.31」或「22.62,120.31 (店名)」
     final coordQuery = RegExp(
       r'^(?:loc:)?(-?[0-9.]+),\s*(-?[0-9.]+)(?:\s*\(([^)]+)\))?$',
     ).firstMatch(rawText);
@@ -812,7 +994,6 @@ class MapsImportService {
       caseSensitive: false,
     ).firstMatch(html)?.group(1);
 
-    // 僅從標題類欄位取得店名（description 絕對不拿來當店名，避免誤填入 Google 英文介紹句）
     final titleCandidates = <String>[
       _extractMetaContent(html, 'itemprop', 'name') ?? '',
       _extractMetaContent(html, 'property', 'og:title') ?? '',
@@ -820,7 +1001,6 @@ class MapsImportService {
       if (pageTitle != null) _decodeEntities(pageTitle.trim()),
     ];
 
-    // description 欄位僅用來嘗試擷取台灣地址
     final descriptionCandidates = <String>[
       _extractMetaContent(html, 'itemprop', 'description') ?? '',
       _extractMetaContent(html, 'property', 'og:description') ?? '',
@@ -878,7 +1058,6 @@ class MapsImportService {
       }
     }
 
-    // 從 description 補抓台灣地址（絕不寫入 name）
     if (address.isEmpty) {
       for (final desc in descriptionCandidates) {
         if (desc.isEmpty || _isBoilerplateTitle(desc)) continue;
@@ -895,7 +1074,6 @@ class MapsImportService {
     }
     if (_isBoilerplateTitle(name)) name = '';
 
-    // 座標擷取（嚴格來源順序，避免誤抓附近推薦地標或預設地圖視角）
     double? lat;
     double? lng;
     void setCoords(String? a, String? b) {
@@ -908,7 +1086,6 @@ class MapsImportService {
       }
     }
 
-    // 1. 最可靠：meta og:image / itemprop="image" 裡的 staticmap 單店預覽圖座標
     for (final imgUrl in [
       _extractMetaContent(html, 'itemprop', 'image'),
       _extractMetaContent(html, 'property', 'og:image'),
@@ -921,7 +1098,6 @@ class MapsImportService {
       if (coords != null) setCoords(coords.lat, coords.lng);
     }
 
-    // 2. 次可靠：頁面內第一組精準單店圖釘 !8m2!3d<lat>!4d<lng>（取第一組為主地點，不取最後一組附近推薦）
     if (lat == null) {
       final m = RegExp(
         r'(?:!|%21)8m2(?:!|%21)3d(-?[0-9.]+)(?:!|%21)4d(-?[0-9.]+)',
@@ -930,7 +1106,6 @@ class MapsImportService {
       if (m != null) setCoords(m.group(1), m.group(2));
     }
 
-    // 3. 備援：HTML 中出現的 staticmap URL（需為放大縮放層級，避免抓到全區預設圖）
     if (lat == null) {
       final staticMatch = RegExp(
         r'https?://[^"\x27\s<>]*staticmap[^"\x27\s<>]*',
@@ -961,11 +1136,9 @@ class MapsImportService {
     );
   }
 
-  /// 解析 staticmap 預覽圖網址內的 markers 或 center 座標；
-  /// 若 zoom 過小（<= 8，通常是全國/預設世界圖）則拒絕採信。
   static ({String lat, String lng})? _parseStaticMapCoords(String url) {
-    final zoomMatch = RegExp(r'[?&]zoom=(\d+)', caseSensitive: false)
-        .firstMatch(url);
+    final zoomMatch =
+        RegExp(r'[?&]zoom=(\d+)', caseSensitive: false).firstMatch(url);
     if (zoomMatch != null) {
       final zoom = int.tryParse(zoomMatch.group(1)!);
       if (zoom != null && zoom <= 8) return null;
@@ -987,7 +1160,6 @@ class MapsImportService {
     return null;
   }
 
-  /// 盡力從 Google Maps HTML 內嵌資料抓台灣市話／手機（嚴格比對，找不到留空）
   static String _extractPhoneFromHtml(String html) {
     final telMatch = RegExp(
       r'tel:(\+?886[- ]?\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4}|0\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4})',
@@ -1016,7 +1188,6 @@ class MapsImportService {
     return text.replaceAll(RegExp(r'-+'), '-');
   }
 
-  /// 盡力從 Google Maps HTML 內嵌資料抓營業時間（找不到留空不猜測）
   static String _extractHoursFromHtml(String html) {
     final unescaped = html.replaceAll(r'\"', '"');
     final dayMatches = RegExp(
