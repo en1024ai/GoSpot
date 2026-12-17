@@ -38,7 +38,7 @@ class GeocodingService implements CoordinateGeocoder {
     final uri = Uri.https('nominatim.openstreetmap.org', '/search', {
       'q': text,
       'format': 'jsonv2',
-      'limit': '1',
+      'limit': '5',
       'countrycodes': 'tw',
       'accept-language': 'zh-TW',
     });
@@ -53,15 +53,7 @@ class GeocodingService implements CoordinateGeocoder {
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded is List && decoded.isNotEmpty) {
-          final first = decoded.first as Map<String, dynamic>;
-          final lat = double.tryParse('${first['lat']}');
-          final lng = double.tryParse('${first['lon']}');
-          if (hasValidCoordinates(lat, lng)) {
-            result = GeocodeResult(
-              point: LatLng(lat!, lng!),
-              displayName: first['display_name']?.toString() ?? text,
-            );
-          }
+          result = _pickBestCandidate(decoded, text);
         }
         // 僅在伺服器正常回應 (HTTP 200) 時快取結果，避免網路逾時被永久快取為 null
         _cache[text] = result;
@@ -70,6 +62,66 @@ class GeocodingService implements CoordinateGeocoder {
       result = null;
     }
     return result;
+  }
+
+  /// 從 Nominatim 回傳的多筆候選中，挑出最符合查詢縣市／行政區／路名／路段的結果。
+  GeocodeResult? _pickBestCandidate(List<dynamic> items, String query) {
+    final expectedCounty = _countyOf(query);
+    final expectedDistrict = _districtOf(query);
+    final expectedRoad = _roadOf(query);
+    final expectedSection = _sectionOf(query);
+
+    GeocodeResult? best;
+    var bestScore = -1000;
+
+    for (final raw in items) {
+      if (raw is! Map<String, dynamic>) continue;
+      final lat = double.tryParse('${raw['lat']}');
+      final lng = double.tryParse('${raw['lon']}');
+      if (!hasValidCoordinates(lat, lng)) continue;
+      if (!isInTaiwanBounds(lat!, lng!)) continue;
+
+      final displayName = raw['display_name']?.toString() ?? query;
+      final display = _normalizeTai(displayName);
+      final resultCounty = _countyOf(display);
+      final resultDistrict = _districtOf(display);
+      final resultSection = _sectionOf(display);
+
+      var score = 0;
+      if (expectedCounty.isNotEmpty && resultCounty.isNotEmpty) {
+        score += (expectedCounty == resultCounty) ? 30 : -100;
+      }
+      if (expectedDistrict.isNotEmpty && resultDistrict.isNotEmpty) {
+        score += (expectedDistrict == resultDistrict) ? 40 : -120;
+      }
+      if (expectedRoad.isNotEmpty) {
+        score += display.contains(expectedRoad) ? 35 : -50;
+      }
+      if (expectedSection.isNotEmpty && resultSection.isNotEmpty) {
+        score += (expectedSection == resultSection) ? 20 : -60;
+      }
+      final category = raw['category']?.toString() ?? '';
+      final type = raw['type']?.toString() ?? '';
+      // 偏好門牌、建物、店家節點，降低純行政區邊界中心點權重
+      if (category == 'building' ||
+          category == 'amenity' ||
+          category == 'shop' ||
+          category == 'tourism' ||
+          type == 'house') {
+        score += 15;
+      } else if (category == 'boundary' && type == 'administrative') {
+        score -= 30;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = GeocodeResult(
+          point: LatLng(lat, lng),
+          displayName: displayName,
+        );
+      }
+    }
+    return best;
   }
 }
 
@@ -82,17 +134,27 @@ class GeocodeQuery {
   const GeocodeQuery(this.text, this.kind);
 }
 
+String _normalizeFullWidthDigits(String text) {
+  const full = '０１２３４５６７８９';
+  var out = text;
+  for (var i = 0; i < 10; i++) {
+    out = out.replaceAll(full[i], '$i');
+  }
+  return out;
+}
+
 /// 簡化台灣地址：拿掉郵遞區號、樓層、之號、括號補充與里名，
 /// Nominatim 對太完整的門牌地址常查不到，簡化版反而查得到路口/路段。
 String simplifyTaiwanAddress(String address) {
-  var text = address.trim();
+  var text = _normalizeFullWidthDigits(address.trim());
   text = text.replaceAll(RegExp(r'^\d{3,6}\s*'), '');
+  text = text.replaceAll(RegExp(r'^(?:台灣|臺灣)\s*'), '');
   text = text.replaceAll(RegExp(r'[（(][^）)]*[）)]'), '');
-  text = text.replaceAll(RegExp(r'(地下)?[0-9]+樓.*$'), '');
-  text = text.replaceAll(RegExp(r'號之[0-9]+'), '號');
-  text = text.replaceAll(RegExp(r'之[0-9]+號'), '號');
+  text = text.replaceAll(RegExp(r'(地下)?[B0-9]+(?:樓|F|f).*$'), '');
+  text = text.replaceAll(RegExp(r'號(?:之|-|－)[0-9]+'), '號');
+  text = text.replaceAll(RegExp(r'(?:之|-|－)[0-9]+號'), '號');
   text = text.replaceAllMapped(
-    RegExp(r'([縣市][\u4e00-\u9fff]{1,4}[區鄉鎮市])[\u4e00-\u9fff]{1,4}里'),
+    RegExp(r'([縣市][\u4e00-\u9fff]{1,4}[區鄉鎮市])[\u4e00-\u9fff]{1,4}里(?:\d+鄰)?'),
     (m) => m.group(1)!,
   );
   return text.replaceAll(RegExp(r'\s+'), '').trim();
@@ -143,22 +205,75 @@ bool isInTaiwanBounds(double latitude, double longitude) =>
     longitude >= 117.5 &&
     longitude <= 122.6;
 
+const Set<String> _kTaiwanCounties = {
+  '台北市',
+  '新北市',
+  '桃園市',
+  '台中市',
+  '台南市',
+  '高雄市',
+  '基隆市',
+  '新竹市',
+  '嘉義市',
+  '新竹縣',
+  '苗栗縣',
+  '彰化縣',
+  '南投縣',
+  '雲林縣',
+  '嘉義縣',
+  '屏東縣',
+  '宜蘭縣',
+  '花蓮縣',
+  '台東縣',
+  '澎湖縣',
+  '金門縣',
+  '連江縣',
+};
+
 String _normalizeTai(String text) => text.replaceAll('臺', '台');
 
-String _countyOf(String text) =>
-    RegExp(r'([\u4e00-\u9fff]{2,3}[縣市])')
-        .firstMatch(_normalizeTai(text))
-        ?.group(1) ??
-    '';
+String _countyOf(String text) {
+  final t = _normalizeTai(text);
+  for (final c in _kTaiwanCounties) {
+    if (t.contains(c)) return c;
+  }
+  return RegExp(r'([\u4e00-\u9fff]{2,3}[縣市])').firstMatch(t)?.group(1) ?? '';
+}
 
-String _roadOf(String address) =>
-    RegExp(r'([\u4e00-\u9fffA-Za-z0-9]{1,12}?(?:路|街|大道))')
-        .firstMatch(_normalizeTai(address))
-        ?.group(1) ??
-    '';
+/// 同時支援台灣地址順序（「高雄市鳳山區...」）與 Nominatim 逗號反序（「中山路, 鳳山區, 高雄市, 830, 臺灣」）。
+String _districtOf(String text) {
+  final t = _normalizeTai(text);
+  final afterCounty =
+      RegExp(r'[縣市]\s*([\u4e00-\u9fff]{1,4}[區鄉鎮市])').firstMatch(t)?.group(1);
+  if (afterCounty != null && !_kTaiwanCounties.contains(afterCounty)) {
+    return afterCounty;
+  }
+  for (final part in t.split(RegExp(r'[,，\s]+'))) {
+    final p = part.trim();
+    if (RegExp(r'^[\u4e00-\u9fff]{1,4}[區鄉鎮市]$').hasMatch(p) &&
+        !_kTaiwanCounties.contains(p)) {
+      return p;
+    }
+  }
+  return '';
+}
 
-String _districtOf(String text) =>
-    RegExp(r'[縣市]([\u4e00-\u9fff]{1,4}[區鄉鎮市])')
+/// 先剝除郵遞區號／台灣／縣市／鄉鎮市區／村里前綴，再擷取純路名（避免把「830高雄市鳳山區中山路」當成路名）。
+String _roadOf(String address) {
+  var t = _normalizeTai(address).trim();
+  t = t.replaceFirst(RegExp(r'^\d{3,6}\s*'), '');
+  t = t.replaceFirst(RegExp(r'^(?:台灣|臺灣)\s*'), '');
+  t = t.replaceFirst(RegExp(r'^[\u4e00-\u9fff]{2,3}[縣市]\s*'), '');
+  t = t.replaceFirst(RegExp(r'^[\u4e00-\u9fff]{1,4}[區鄉鎮市]\s*'), '');
+  t = t.replaceFirst(RegExp(r'^[\u4e00-\u9fff]{1,4}[里村](?:\d+鄰)?\s*'), '');
+  return RegExp(r'([\u4e00-\u9fffA-Za-z0-9]{1,10}?(?:路|街|大道))')
+          .firstMatch(t)
+          ?.group(1) ??
+      '';
+}
+
+String _sectionOf(String text) =>
+    RegExp(r'(?:路|街|大道)([一二三四五六七八九十0-9]+段)')
         .firstMatch(_normalizeTai(text))
         ?.group(1) ??
     '';
@@ -167,6 +282,8 @@ String _districtOf(String text) =>
 ///
 /// - 必須在台灣範圍；
 /// - 已知縣市時，結果縣市不同就拒絕（臺／台視為相同）；
+/// - 已知行政區（鄉鎮市區）時，結果行政區不同就拒絕（避免高雄市鳳山區中山路標到岡山區中山路）；
+/// - 已知路段（一段／二段）時，結果路段不同就拒絕；
 /// - 用店名查的結果，顯示名稱須含店名核心字（避免查到地區中心點）；
 /// - 用地址查的結果：若地址含路／街／大道，結果必須吻合路名，絕不採信僅為縣市或行政區中心點的座標。
 bool isPlausibleGeocodeResult(
@@ -188,6 +305,22 @@ bool isPlausibleGeocodeResult(
     return false;
   }
 
+  final expectedDistrict = _districtOf(address.isNotEmpty ? address : region);
+  final resultDistrict = _districtOf(display);
+  if (expectedDistrict.isNotEmpty &&
+      resultDistrict.isNotEmpty &&
+      expectedDistrict != resultDistrict) {
+    return false;
+  }
+
+  final expectedSection = _sectionOf(address);
+  final resultSection = _sectionOf(display);
+  if (expectedSection.isNotEmpty &&
+      resultSection.isNotEmpty &&
+      expectedSection != resultSection) {
+    return false;
+  }
+
   final road = _roadOf(address);
   if (kind == GeocodeQueryKind.nameRegion ||
       kind == GeocodeQueryKind.nameAddress) {
@@ -203,7 +336,7 @@ bool isPlausibleGeocodeResult(
         display.contains(road);
   }
 
-  // 地址查詢：如果地址明確有路/街/大道，結果必須包含路名，避免採信區公所/行政區中心點
+  // 地址查詢：如果地址明確有路/街/大道，結果必須包含純路名，避免採信區公所/行政區中心點
   if (road.isNotEmpty) {
     return display.contains(road);
   }
@@ -219,7 +352,6 @@ bool isPlausibleGeocodeResult(
 
   final district = _districtOf(address);
   if (district.isNotEmpty) {
-    // 若結果只是「區, 縣市, 台灣」的純行政區中心點，且地址還包含其他門牌或地標字樣，不採信
     final displayParts = display
         .split(',')
         .map((e) => e.trim())

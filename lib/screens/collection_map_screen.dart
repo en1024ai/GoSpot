@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -110,8 +111,7 @@ class CategoryBadge extends StatelessWidget {
 /// 操作方式：先填搜尋條件（草稿，改的時候地圖不跳動），
 /// 按「確認套用」才套用篩選、控制區收合成精簡列，
 /// 地圖放大佔滿畫面並自動縮放涵蓋結果。
-/// 與雷達地圖分工：這裡看「全部收藏在哪裡」；
-/// 雷達地圖是依中心點與半徑找附近的收藏。
+/// 點圖標可打卡、查看來源連結（複製或開啟），或按「調整位置」在地圖上直接修正圖釘座標。
 class CollectionMapScreen extends StatefulWidget {
   const CollectionMapScreen({
     super.key,
@@ -140,6 +140,10 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
   /// 控制區是否展開（填條件中）；套用後收合成上方精簡列，地圖放大。
   bool _controlsExpanded = true;
   String? _selectedPlaceId;
+
+  /// 正在地圖上直接點選修正位置的收藏與預覽座標。
+  Place? _repositioningPlace;
+  LatLng? _repositionPoint;
 
   /// 使用者按「確認」關閉過的地圖中央提示文字，避免一直擋在畫面中央。
   String? _dismissedNoticeText;
@@ -202,6 +206,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
   }
 
   void _scheduleFit(List<Place> visibleOnMap) {
+    if (_repositioningPlace != null) return;
     final signature = '${_applied.summary}|${_applied.mode.name}|'
         '${visibleOnMap.map((p) => p.id).join(',')}';
     if (signature == _fittedSignature) return;
@@ -240,6 +245,8 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
       _applied = _draft;
       _controlsExpanded = false;
       _selectedPlaceId = null;
+      _repositioningPlace = null;
+      _repositionPoint = null;
       _dismissedNoticeText = null;
       // 強制重新縮放涵蓋結果，即使條件與上次相同。
       _fittedSignature = '';
@@ -250,6 +257,8 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     setState(() {
       _draft = _applied;
       _controlsExpanded = true;
+      _repositioningPlace = null;
+      _repositionPoint = null;
     });
   }
 
@@ -258,6 +267,48 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
       _draft = _applied;
       _controlsExpanded = false;
     });
+  }
+
+  void _startReposition(Place place) {
+    final currentPoint = place.hasCoordinates
+        ? LatLng(place.latitude!, place.longitude!)
+        : _mapController.camera.center;
+    setState(() {
+      _controlsExpanded = false;
+      _repositioningPlace = place;
+      _repositionPoint = currentPoint;
+    });
+    _mapController.move(
+      currentPoint,
+      _mapController.camera.zoom < 15 ? 16 : _mapController.camera.zoom,
+    );
+  }
+
+  Future<void> _saveReposition() async {
+    final place = _repositioningPlace;
+    final point = _repositionPoint;
+    if (place == null || point == null) return;
+    final updated = place.copyWith(
+      latitude: point.latitude,
+      longitude: point.longitude,
+      coordinateLookupAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    await widget.repository.updateMany([updated]);
+    if (!mounted) return;
+    setState(() {
+      _repositioningPlace = null;
+      _repositionPoint = null;
+      _selectedPlaceId = updated.id;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '已更新「${updated.name}」座標：'
+          '${point.latitude.toStringAsFixed(6)}, ${point.longitude.toStringAsFixed(6)}',
+        ),
+      ),
+    );
   }
 
   void _setDraftMode(CollectionMapScopeMode mode, List<String> counties) {
@@ -312,6 +363,73 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     }
   }
 
+  /// 點擊來源連結時彈出操作選單：複製網址 或 直接開啟連結。
+  Future<void> _showSourceUrlActions(String rawUrl) async {
+    final url = rawUrl.trim();
+    if (url.isEmpty) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '來源連結',
+                    style: Theme.of(sheetContext).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    url,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(sheetContext).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('複製網址'),
+              onTap: () async {
+                Navigator.of(sheetContext).pop();
+                await Clipboard.setData(ClipboardData(text: url));
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('已複製來源網址')),
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.open_in_new_outlined),
+              title: const Text('直接開啟連結'),
+              onTap: () async {
+                Navigator.of(sheetContext).pop();
+                final uri = Uri.tryParse(url);
+                final ok = uri != null &&
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                if (!ok && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('無法開啟這個連結')),
+                  );
+                }
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showNoCoordinateSheet(List<Place> noCoordinate) {
     showModalBottomSheet<void>(
       context: context,
@@ -336,8 +454,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
               const SizedBox(height: 6),
               const Text(
                 '這些收藏還沒有座標，未顯示在地圖上。'
-                '有地址的可按「補齊座標」依地址定位；'
-                '沒有地址的請點店名編輯，補地址或手動填緯度／經度。',
+                '有地址的可按「補齊座標」依地址定位，或直接「在地圖標記位置」點選精準地點。',
               ),
               const SizedBox(height: 12),
               CoordinateBackfillButton(repository: widget.repository),
@@ -349,13 +466,21 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                   title: Text(place.name),
                   subtitle: Text(
                     place.address.trim().isNotEmpty
-                        ? '地址：${place.address}\n尚無座標，可用店名定位或編輯手動填座標'
-                        : '沒有地址也沒有座標，可用店名定位，或編輯補地址/地區/座標',
+                        ? '地址：${place.address}\n尚無座標，可用店名定位、在地圖標記或編輯手動填座標'
+                        : '沒有地址也沒有座標，可在地圖標記或編輯補地址/座標',
                   ),
                   isThreeLine: true,
                   trailing: Wrap(
                     spacing: 4,
                     children: [
+                      IconButton(
+                        icon: const Icon(Icons.add_location_alt_outlined),
+                        tooltip: '在地圖上標記位置',
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          _startReposition(place);
+                        },
+                      ),
                       IconButton(
                         icon: const Icon(Icons.pin_drop_outlined),
                         tooltip: '用店名定位',
@@ -413,11 +538,12 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
     final visible = _applied.apply(allPlaces);
     final visibleOnMap = visible.where((p) => p.hasCoordinates).toList();
     final noCoordinate = visible.where((p) => !p.hasCoordinates).toList();
-    final selected =
-        visibleOnMap.where((p) => p.id == _selectedPlaceId).firstOrNull;
+    final selected = _repositioningPlace != null
+        ? null
+        : visibleOnMap.where((p) => p.id == _selectedPlaceId).firstOrNull;
 
     String? noticeText;
-    if (!_controlsExpanded) {
+    if (!_controlsExpanded && _repositioningPlace == null) {
       if (allPlaces.isEmpty) {
         noticeText = '還沒有收藏。先到清單按「新增收藏」，'
             '或用網路匯入收集，這裡就會出現你的收藏地圖。';
@@ -425,7 +551,7 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
         noticeText = '這個範圍和分類下沒有收藏，點上方「修改條件」換個範圍或分類試試。';
       } else if (visibleOnMap.isEmpty) {
         noticeText = '這個範圍的 ${visible.length} 間收藏都還沒有座標，'
-            '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」編輯補地址／手動填座標。';
+            '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」在地圖標記／編輯手動填座標。';
       }
     }
     final showNotice =
@@ -446,7 +572,13 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
               options: MapOptions(
                 initialCenter: const LatLng(23.8, 120.9),
                 initialZoom: 8,
-                onTap: (_, __) => setState(() => _selectedPlaceId = null),
+                onTap: (_, tappedLatLng) {
+                  if (_repositioningPlace != null) {
+                    setState(() => _repositionPoint = tappedLatLng);
+                  } else {
+                    setState(() => _selectedPlaceId = null);
+                  }
+                },
               ),
               children: [
                 TileLayer(
@@ -456,21 +588,43 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                 MarkerLayer(
                   markers: [
                     for (final place in visibleOnMap)
-                      Marker(
-                        point: LatLng(place.latitude!, place.longitude!),
-                        width: 54,
-                        height: 54,
-                        child: Center(
-                          child: GestureDetector(
-                            onTap: () =>
-                                setState(() => _selectedPlaceId = place.id),
-                            child: CategoryBadge(
-                              category: place.category,
-                              size: place.id == _selectedPlaceId ? 44 : 38,
-                              selected: place.id == _selectedPlaceId,
-                              visitCount: place.visitCount,
+                      if (_repositioningPlace?.id != place.id)
+                        Marker(
+                          point: LatLng(place.latitude!, place.longitude!),
+                          width: 54,
+                          height: 54,
+                          child: Center(
+                            child: GestureDetector(
+                              onTap: _repositioningPlace != null
+                                  ? null
+                                  : () => setState(
+                                        () => _selectedPlaceId = place.id,
+                                      ),
+                              child: CategoryBadge(
+                                category: place.category,
+                                size: place.id == _selectedPlaceId ? 44 : 38,
+                                selected: place.id == _selectedPlaceId,
+                                visitCount: place.visitCount,
+                              ),
                             ),
                           ),
+                        ),
+                    if (_repositioningPlace != null && _repositionPoint != null)
+                      Marker(
+                        point: _repositionPoint!,
+                        width: 56,
+                        height: 56,
+                        child: const Icon(
+                          Icons.location_pin,
+                          size: 48,
+                          color: Color(0xFFD93025),
+                          shadows: [
+                            Shadow(
+                              color: Colors.black45,
+                              blurRadius: 6,
+                              offset: Offset(0, 2),
+                            ),
+                          ],
                         ),
                       ),
                   ],
@@ -483,31 +637,35 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
               ],
             ),
           ),
-          // 上方浮層：展開時是條件表單，套用後收合成精簡列。
+          // 上方浮層：調整位置列 / 條件表單 / 精簡列。
           Positioned(
             left: 12,
             right: 12,
             top: 12,
-            child: _controlsExpanded
-                ? _buildControlsCard(
-                    allPlaces: allPlaces,
-                    counties: counties,
-                    draftCounty: draftCounty,
-                    draftDistricts: draftDistricts,
-                    draftDistrict: draftDistrict,
-                  )
-                : _buildSummaryBar(
-                    visibleCount: visible.length,
-                    totalCount: allPlaces.length,
-                    noCoordinate: noCoordinate,
-                    hiddenWithCoordinates: allPlaces
-                        .where((p) =>
-                            p.hasCoordinates &&
-                            !visibleOnMap.any((v) => v.id == p.id))
-                        .length,
-                  ),
+            child: _repositioningPlace != null
+                ? _buildRepositionBar()
+                : _controlsExpanded
+                    ? _buildControlsCard(
+                        allPlaces: allPlaces,
+                        counties: counties,
+                        draftCounty: draftCounty,
+                        draftDistricts: draftDistricts,
+                        draftDistrict: draftDistrict,
+                      )
+                    : _buildSummaryBar(
+                        visibleCount: visible.length,
+                        totalCount: allPlaces.length,
+                        noCoordinate: noCoordinate,
+                        hiddenWithCoordinates: allPlaces
+                            .where((p) =>
+                                p.hasCoordinates &&
+                                !visibleOnMap.any((v) => v.id == p.id))
+                            .length,
+                      ),
           ),
-          if (_backfillMessage != null && selected == null)
+          if (_backfillMessage != null &&
+              selected == null &&
+              _repositioningPlace == null)
             Positioned(
               left: 12,
               right: 12,
@@ -581,11 +739,67 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
                 onClose: () => setState(() => _selectedPlaceId = null),
                 onGoogleMaps: () => _openGoogleMaps(selected),
                 onEdit: () => widget.onEdit(selected),
+                onReposition: () => _startReposition(selected),
                 onCheckIn: () => _checkIn(selected),
                 onAdjustVisit: (delta) => _adjustVisit(selected, delta),
+                onSourceUrlTap: selected.sourceUrl.trim().isNotEmpty
+                    ? () => _showSourceUrlActions(selected.sourceUrl)
+                    : null,
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildRepositionBar() {
+    final place = _repositioningPlace!;
+    final point = _repositionPoint;
+    final theme = Theme.of(context);
+    return Card(
+      elevation: 6,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '調整「${place.name}」位置',
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              point == null
+                  ? '請直接點地圖上的正確位置放置圖釘。'
+                  : '點地圖任意處可移動紅色圖釘\n'
+                      '目前座標：${point.latitude.toStringAsFixed(6)}, '
+                      '${point.longitude.toStringAsFixed(6)}',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: point == null ? null : _saveReposition,
+                    icon: const Icon(Icons.check),
+                    label: const Text('儲存這個位置'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: () => setState(() {
+                    _repositioningPlace = null;
+                    _repositionPoint = null;
+                  }),
+                  child: const Text('取消'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -934,16 +1148,20 @@ class _SelectedPlaceCard extends StatelessWidget {
     required this.onClose,
     required this.onGoogleMaps,
     required this.onEdit,
+    required this.onReposition,
     required this.onCheckIn,
     required this.onAdjustVisit,
+    this.onSourceUrlTap,
   });
 
   final Place place;
   final VoidCallback onClose;
   final VoidCallback onGoogleMaps;
   final VoidCallback onEdit;
+  final VoidCallback onReposition;
   final VoidCallback onCheckIn;
   final void Function(int delta) onAdjustVisit;
+  final VoidCallback? onSourceUrlTap;
 
   @override
   Widget build(BuildContext context) {
@@ -995,12 +1213,47 @@ class _SelectedPlaceCard extends StatelessWidget {
                   ? '座標：${place.coordinateLabel}'
                   : '座標：尚無（補齊座標或編輯手動填）',
             ),
+            if (place.phone.isNotEmpty)
+              _InfoRow(icon: Icons.phone_outlined, text: '電話：${place.phone}'),
             if (place.hours.isNotEmpty)
               _InfoRow(icon: Icons.schedule_outlined, text: place.hours),
             if (place.sourceLabel.isNotEmpty)
               _InfoRow(
                 icon: Icons.bookmark_border,
                 text: '收集來源：${place.sourceLabel}',
+              ),
+            if (onSourceUrlTap != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onSourceUrlTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.link,
+                          size: 18,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '來源連結：${place.sourceUrl.trim()}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: theme.colorScheme.primary,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             _InfoRow(
               icon: place.hasVisited
@@ -1035,6 +1288,11 @@ class _SelectedPlaceCard extends StatelessWidget {
                   onPressed: onGoogleMaps,
                   icon: const Icon(Icons.map_outlined),
                   label: const Text('在 Google Maps 查看'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onReposition,
+                  icon: const Icon(Icons.edit_location_alt_outlined),
+                  label: const Text('調整位置'),
                 ),
                 OutlinedButton.icon(
                   onPressed: onEdit,
