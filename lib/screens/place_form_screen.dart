@@ -6,6 +6,7 @@ import '../services/maps_import_service.dart';
 import '../services/place_repository.dart';
 import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
+import '../widgets/address_actions.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/maps_webview_importer.dart';
 import '../widgets/source_url_actions.dart';
@@ -51,6 +52,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
   double? _initialLatitude;
   double? _initialLongitude;
   bool _importing = false;
+  bool _fixingByAddress = false;
   bool _saving = false;
   String? _importMessage;
 
@@ -62,7 +64,8 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
   @override
   void initState() {
     super.initState();
-    _sourceUrlController.addListener(_onSourceUrlChanged);
+    _sourceUrlController.addListener(_onTextFieldChanged);
+    _addressController.addListener(_onTextFieldChanged);
     final place = widget.existing;
     if (place != null) {
       _nameController.text = place.name;
@@ -87,13 +90,14 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     }
   }
 
-  void _onSourceUrlChanged() {
+  void _onTextFieldChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _sourceUrlController.removeListener(_onSourceUrlChanged);
+    _sourceUrlController.removeListener(_onTextFieldChanged);
+    _addressController.removeListener(_onTextFieldChanged);
     _importController.dispose();
     _nameController.dispose();
     _regionController.dispose();
@@ -109,7 +113,10 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     super.dispose();
   }
 
-  void _applyImportResult(MapsImportResult result) {
+  void _applyImportResult(
+    MapsImportResult result, {
+    bool overwriteSourceUrl = true,
+  }) {
     setState(() {
       if (result.name.isNotEmpty) _nameController.text = result.name;
       if (result.address.isNotEmpty) {
@@ -118,7 +125,9 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       if (result.region.isNotEmpty) _regionController.text = result.region;
       if (result.phone.isNotEmpty) _phoneController.text = result.phone;
       if (result.hours.isNotEmpty) _hoursController.text = result.hours;
-      _sourceUrlController.text = result.sourceUrl;
+      if (overwriteSourceUrl || _sourceUrlController.text.trim().isEmpty) {
+        _sourceUrlController.text = result.sourceUrl;
+      }
       if (_sourceType.isEmpty) _sourceType = 'Google 地圖';
       if (hasValidCoordinates(result.latitude, result.longitude)) {
         _latitudeController.text = formatCoordinate(result.latitude!);
@@ -145,7 +154,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       final extracted = MapsImportService.extractUrlAndShareText(text);
       MapsImportResult? result;
 
-      // 行動裝置預設使用 WebView 完整解析（可取得店名、地址、精準座標、電話、營業時間）
+      // 行動裝置預設使用 WebView 完整解析（可取得真實店名、地址、精準座標、電話、營業時間）
       if (!quickHttpOnly && MapsWebViewImporter.isSupported) {
         final outcome = await MapsWebViewImporter.import(
           context,
@@ -165,13 +174,55 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       // 若為桌面平台、使用者點選快速解析，或 WebView 未抓到資料，自動改用 HTTP 解析備援
       result ??= await _mapsImport.importFromText(text);
       if (!mounted) return;
-      _applyImportResult(result);
+      _applyImportResult(result, overwriteSourceUrl: true);
     } on MapsImportException catch (e) {
       if (mounted) setState(() => _importMessage = e.message);
     } catch (e) {
       if (mounted) setState(() => _importMessage = '匯入失敗：$e');
     } finally {
       if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// 依表單內的地址開啟 Google 地圖，修正錯誤的網頁抬頭店名、座標、電話與營業時間。
+  Future<void> _fixFromGoogleMapsByAddress() async {
+    final address = _addressController.text.trim();
+    if (address.isEmpty) {
+      _showMessage('請先填寫地址，才能依地址從 Google 地圖修正資料。');
+      return;
+    }
+    setState(() => _fixingByAddress = true);
+    try {
+      final outcome = await MapsWebViewImporter.lookupByAddress(
+        context,
+        address: address,
+      );
+      if (!mounted) return;
+      if (outcome.cancelled) return;
+
+      final result = outcome.result;
+      if (result != null && result.hasAnyInfo) {
+        // 保留原本的部落格/社群來源連結，只修正店家資料本身
+        _applyImportResult(result, overwriteSourceUrl: false);
+        final updatedFields = <String>[
+          if (result.name.isNotEmpty) '店名',
+          if (result.address.isNotEmpty) '地址',
+          if (hasValidCoordinates(result.latitude, result.longitude)) '座標',
+          if (result.phone.isNotEmpty) '電話',
+          if (result.hours.isNotEmpty) '營業時間',
+        ];
+        _showMessage(
+          updatedFields.isEmpty
+              ? '未從 Google 地圖取得可更新的欄位。'
+              : '已從 Google 地圖修正：${updatedFields.join('、')}',
+        );
+      } else {
+        _showMessage('Google 地圖沒有回傳可修正的店家資料，可改點「開啟 Google Maps 找位置」確認。');
+      }
+    } catch (e) {
+      if (mounted) _showMessage('修正失敗：$e');
+    } finally {
+      if (mounted) setState(() => _fixingByAddress = false);
     }
   }
 
@@ -250,20 +301,16 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       latitude = null;
       longitude = null;
     }
-    // 使用者手動改過座標就以手動值為準，不被地址定位覆蓋。
     final manuallyEdited =
         latitude != _initialLatitude || longitude != _initialLongitude;
     DateTime? coordinateLookupAt = widget.existing?.coordinateLookupAt;
     if (addressChanged && !manuallyEdited) {
-      // 地址換了、座標還是舊的：重新依新地址定位，失敗留白不猜。
       latitude = null;
       longitude = null;
       coordinateLookupAt = null;
     }
     if (latitude == null &&
         (address.isNotEmpty || _regionController.text.trim().isNotEmpty)) {
-      // 沒座標：儲存時用查詢階梯自動補（地址→簡化地址→店名+地區）；
-      // 定位不到留白並提示可手動填。
       final outcome = await PlaceGeocoder(_geocoding).geocodePlace(
         name: _nameController.text.trim(),
         address: address,
@@ -283,7 +330,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
             title: const Text('依地址定位不到座標'),
             content: const Text(
               '座標會先留白，地圖上暫時無法標示這間。'
-              '你可以回去手動填緯度／經度（或貼上「22.62, 120.31」），'
+              '你可以回去按「依地址從 Google 地圖修正」或手動填緯度／經度，'
               '也可以先儲存，之後在地圖按「補齊座標」或點地圖標記。',
             ),
             actions: [
@@ -309,7 +356,6 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
     }
 
     final now = DateTime.now();
-    // 到訪次數：歸零清除最近日期；由 0 改成有次數且無日期時記為今天。
     final lastVisitedAt = _visitCount == 0 ? null : (_lastVisitedAt ?? now);
     final place = Place(
       id: widget.existing?.id ?? widget.repository.newId(),
@@ -373,6 +419,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final addressText = _addressController.text.trim();
     final sourceUrl = _sourceUrlController.text.trim();
     final theme = Theme.of(context);
 
@@ -414,7 +461,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '透過內建瀏覽器完整讀取店名、地址、精準座標、電話與營業時間。',
+                      '透過內建瀏覽器完整讀取真實店名、地址、精準座標、電話與營業時間。',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 8),
@@ -488,8 +535,65 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _addressController,
-              decoration: const InputDecoration(labelText: '地址'),
+              decoration: InputDecoration(
+                labelText: '地址',
+                suffixIcon: addressText.isEmpty
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.copy_outlined),
+                            tooltip: '一點複製地址',
+                            onPressed: () =>
+                                copyAddressToClipboard(context, addressText),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.map_outlined),
+                            tooltip: '在 Google Maps 找這個地址',
+                            onPressed: () =>
+                                openAddressInGoogleMaps(context, addressText),
+                          ),
+                        ],
+                      ),
+              ),
             ),
+            if (addressText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _fixingByAddress || _saving
+                        ? null
+                        : _fixFromGoogleMapsByAddress,
+                    icon: _fixingByAddress
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.manage_search_outlined, size: 18),
+                    label: Text(
+                      _fixingByAddress ? '查詢修正中…' : '依地址從 Google 地圖修正',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        copyAddressToClipboard(context, addressText),
+                    icon: const Icon(Icons.copy_outlined, size: 18),
+                    label: const Text('複製地址'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        openAddressInGoogleMaps(context, addressText),
+                    icon: const Icon(Icons.map_outlined, size: 18),
+                    label: const Text('開啟 Google Maps'),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Card(
               child: Padding(
@@ -504,7 +608,7 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
                     const SizedBox(height: 4),
                     const Text(
                       '留白表示未定位：有地址時儲存會自動補座標，'
-                      '定位不到可手動填。地圖標示需要座標，地址會一起顯示在小卡。',
+                      '定位不到可按上方「依地址從 Google 地圖修正」或手動填。',
                     ),
                     const SizedBox(height: 12),
                     Row(

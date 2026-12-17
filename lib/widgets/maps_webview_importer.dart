@@ -21,8 +21,8 @@ class MapsWebViewOutcome {
   });
 }
 
-/// 透過內建瀏覽器（webview_flutter）載入 Google 地圖分享連結，
-/// 等網頁 JavaScript 執行完成後擷取店名、地址、精準圖釘座標、電話與營業時間。
+/// 透過內建瀏覽器（webview_flutter）載入 Google 地圖分享連結或以地址搜尋，
+/// 等網頁 JavaScript 執行完成後擷取真實店名、地址、精準圖釘座標、電話與營業時間。
 /// 完全免費、不需申請 API key；若遇不支援平台自動退回 HTTP 解析。
 class MapsWebViewImporter {
   static bool get isSupported =>
@@ -31,6 +31,7 @@ class MapsWebViewImporter {
           defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.macOS);
 
+  /// 解析 Google 地圖分享連結
   static Future<MapsWebViewOutcome> import(
     BuildContext context, {
     required String url,
@@ -45,6 +46,34 @@ class MapsWebViewImporter {
       builder: (dialogContext) => _MapsWebViewImportDialog(
         sourceUrl: url,
         shareText: shareText,
+        dialogTitle: '解析 Google 地圖',
+      ),
+    );
+    return outcome ?? const MapsWebViewOutcome(cancelled: true);
+  }
+
+  /// 依地址（或關鍵字）直接開 Google 地圖修正店名、地址、精準座標、電話與營業時間。
+  static Future<MapsWebViewOutcome> lookupByAddress(
+    BuildContext context, {
+    required String address,
+  }) async {
+    final trimmed = address.trim();
+    if (trimmed.isEmpty) {
+      return const MapsWebViewOutcome(cancelled: true);
+    }
+    if (!isSupported) {
+      return const MapsWebViewOutcome(fallbackToHttp: true);
+    }
+    final searchUrl = MapsImportService.buildAddressSearchUrl(trimmed);
+    final outcome = await showDialog<MapsWebViewOutcome>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _MapsWebViewImportDialog(
+        sourceUrl: searchUrl,
+        shareText: '',
+        dialogTitle: '依地址從 Google 地圖修正',
+        searchedAddress: trimmed,
+        lookupByAddressMode: true,
       ),
     );
     return outcome ?? const MapsWebViewOutcome(cancelled: true);
@@ -55,10 +84,16 @@ class _MapsWebViewImportDialog extends StatefulWidget {
   const _MapsWebViewImportDialog({
     required this.sourceUrl,
     required this.shareText,
+    required this.dialogTitle,
+    this.searchedAddress = '',
+    this.lookupByAddressMode = false,
   });
 
   final String sourceUrl;
   final String shareText;
+  final String dialogTitle;
+  final String searchedAddress;
+  final bool lookupByAddressMode;
 
   @override
   State<_MapsWebViewImportDialog> createState() =>
@@ -78,22 +113,43 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
       const el = document.querySelector(sel);
       return el ? (el.getAttribute('content') || '') : '';
     };
+    const hrefNow = window.location.href || '';
+    const isMapsPage = /google\.[^/]+\/maps/i.test(hrefNow);
+    const isGoogleSearch = /google\.[^/]+\/search/i.test(hrefNow);
     const canonicalEl = document.querySelector('link[rel="canonical"]');
     const canonical = canonicalEl ? (canonicalEl.getAttribute('href') || '') : '';
 
-    // 1. 店名（優先 Google Maps 桌面版側邊欄主標題 h1.DUwDvf）
+    // 若 share.google 轉到 Google 搜尋頁，尋找頁面裡的 Google 地圖連結自動跳過去
+    let mapsRedirectUrl = '';
+    if (isGoogleSearch) {
+      const mapLinks = Array.from(document.querySelectorAll('a[href*="/maps/place/"], a[href*="maps.google."], a[data-url*="/maps/"]'));
+      for (const a of mapLinks) {
+        const u = a.getAttribute('href') || a.getAttribute('data-url') || '';
+        if (u && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('/maps/'))) {
+          mapsRedirectUrl = u.startsWith('/maps/') ? ('https://www.google.com' + u) : u;
+          break;
+        }
+      }
+    }
+
+    // 1. 店名：只抓 Google 地圖側邊欄主標題（或知識卡標題），絕不亂抓網頁抬頭或搜尋頁標題
     let name = '';
-    const h1Candidates = [
-      document.querySelector('h1.DUwDvf'),
-      document.querySelector('h1[class*="fontHeadline"]'),
-      ...Array.from(document.querySelectorAll('h1'))
-    ];
-    for (const el of h1Candidates) {
-      if (!el) continue;
-      const t = clean(el.innerText || el.textContent);
-      if (t && !/^(google\s*(maps|地圖)|結果|results)$/i.test(t)) {
-        name = t;
-        break;
+    let hasPlacePanel = false;
+    if (isMapsPage) {
+      const primaryH1 = document.querySelector('h1.DUwDvf') ||
+        document.querySelector('h1[class*="fontHeadline"]');
+      if (primaryH1) {
+        const t = clean(primaryH1.innerText || primaryH1.textContent);
+        if (t && !/^(google\s*(maps|地圖|搜尋|search)|結果|搜尋結果|results|無障礙連結)$/i.test(t)) {
+          name = t;
+          hasPlacePanel = true;
+        }
+      }
+    } else if (isGoogleSearch) {
+      const kpTitle = document.querySelector('[data-attrid="title"] span, h2[data-attrid="title"]');
+      if (kpTitle) {
+        const t = clean(kpTitle.innerText || kpTitle.textContent);
+        if (t) name = t;
       }
     }
 
@@ -105,6 +161,7 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
       document.querySelector('button[aria-label^="地址："]') ||
       document.querySelector('button[aria-label^="Address:"]');
     if (addrEl) {
+      hasPlacePanel = true;
       const aria = clean(addrEl.getAttribute('aria-label') || '');
       const txt = clean(addrEl.innerText || addrEl.textContent || '');
       address = aria.replace(/^(地址|Address)\s*[:：]\s*/i, '') || txt;
@@ -163,11 +220,17 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
       }
     }
 
-    // 5. 嘗試從連結補找含 !8m2!3d!4d 的網址
+    // 5. 檢查是否有列出多間店家（例如搜尋地址時下方「在這個地點」或清單）
+    const hasResultList = Boolean(
+      document.querySelector('a.hfpxzc') ||
+      document.querySelector('[role="feed"] a[href*="/maps/place/"]') ||
+      document.querySelector('div[aria-label*="這個地點"], div[aria-label*="At this location"]')
+    );
+
+    // 6. 嘗試從連結補找含 !8m2!3d!4d 的網址
     let pinUrl = '';
-    const hrefNow = window.location.href || '';
     if (!/!3d-?[0-9.]+!4d-?[0-9.]+/.test(hrefNow)) {
-      const links = Array.from(document.querySelectorAll('a[href*="!3d"], a[href*="%213d"]'));
+      const links = Array.from(document.querySelectorAll('a[href*="!8m2!3d"], a[href*="!3d"], a[href*="%213d"]'));
       if (links.length > 0) {
         pinUrl = links[0].getAttribute('href') || '';
       }
@@ -179,6 +242,10 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
 
     return JSON.stringify({
       href: hrefNow,
+      isMapsPage: isMapsPage,
+      hasPlacePanel: hasPlacePanel,
+      hasResultList: hasResultList,
+      mapsRedirectUrl: mapsRedirectUrl,
       title: document.title || '',
       ogTitle: meta('meta[itemprop="name"]') || meta('meta[property="og:title"]'),
       ogImage: meta('meta[itemprop="image"]') || meta('meta[property="og:image"]'),
@@ -202,6 +269,7 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
   bool _closed = false;
   bool _pollingInFlight = false;
   bool _isConsentPage = false;
+  bool _followedSearchToMaps = false;
   int _stableTicks = 0;
   String _status = '正在載入 Google 地圖頁面…';
   MapsImportResult? _latestResult;
@@ -222,7 +290,6 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
             onNavigationRequest: (request) {
               final url = request.url;
               final lower = url.toLowerCase();
-              // 擋掉 intent:// / comgooglemaps:// 等喚起外部 App 的跳轉，強制留在 WebView 內完成解析
               if (lower.startsWith('http://') ||
                   lower.startsWith('https://') ||
                   lower == 'about:blank') {
@@ -239,17 +306,18 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
             onUrlChange: (change) {
               final url = change.url;
               if (url != null && url.isNotEmpty) {
+                _stableTicks = 0;
                 _scheduleQuickPoll();
               }
             },
             onPageFinished: (_) {
               if (!mounted || _closed) return;
-              setState(() => _status = '網頁載入完成，正在讀取店家資料…');
+              setState(() => _status = '網頁載入完成，正在讀取 Google 地圖資料…');
               _startPolling();
             },
             onWebResourceError: (error) {
               if (error.isForMainFrame == true && mounted && !_closed) {
-                setState(() => _status = '網頁載入異常，可按「快速解析」改用一般模式');
+                setState(() => _status = '網頁載入異常，請確認網路或改用快速解析');
               }
             },
           ),
@@ -262,27 +330,29 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
         headers: const {'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8'},
       );
 
-      // 最長等待 16 秒：時間到時若有抓到資料就直接套用，否則提示改用快速解析
-      _timeoutTimer = Timer(const Duration(seconds: 16), () {
+      final waitSeconds = widget.lookupByAddressMode ? 45 : 18;
+      _timeoutTimer = Timer(Duration(seconds: waitSeconds), () {
         if (!mounted || _closed) return;
         final result = _latestResult;
-        if (result != null && result.hasAnyInfo) {
+        if (!widget.lookupByAddressMode &&
+            result != null &&
+            result.hasAnyInfo) {
           _finish(MapsWebViewOutcome(result: result));
         } else {
           setState(() {
-            _status = '載入逾時，請確認畫面或改按「快速解析」';
+            _status = widget.lookupByAddressMode
+                ? '請在下方點選正確店家，或直接按「套用目前資料」套用座標與地址。'
+                : '載入逾時，請確認畫面、點選店家或改按「改用快速解析」';
           });
         }
       });
     } catch (_) {
-      // 單元測試或無 WebView 環境時自動退回 HTTP 解析
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _finish(const MapsWebViewOutcome(fallbackToHttp: true));
       });
     }
   }
 
-  /// 從 Android intent:// 連結中抽出 S.browser_fallback_url 繼續在 WebView 載入
   static String? _extractIntentFallbackUrl(String intentUrl) {
     final m = RegExp(r'S\.browser_fallback_url=([^;]+)').firstMatch(intentUrl);
     if (m == null) return null;
@@ -318,8 +388,21 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
       final data = _decodeJsResult(raw);
       if (data == null) return;
 
+      // 若 share.google 落在 Google 搜尋頁且找到地圖連結，自動跳進 Google 地圖頁面
+      final mapsRedirectUrl = data['mapsRedirectUrl']?.toString() ?? '';
+      if (!_followedSearchToMaps && mapsRedirectUrl.isNotEmpty) {
+        _followedSearchToMaps = true;
+        setState(() => _status = '已找到對應 Google 地圖頁面，正在開啟…');
+        await controller.loadRequest(Uri.parse(mapsRedirectUrl));
+        return;
+      }
+
       final isConsent = data['isConsent'] == true;
+      final isMapsPage = data['isMapsPage'] == true;
+      final hasPlacePanel = data['hasPlacePanel'] == true;
+      final hasResultList = data['hasResultList'] == true;
       final href = data['href']?.toString() ?? '';
+
       final result = MapsImportService.buildResultFromWebView(
         sourceUrl: widget.sourceUrl,
         finalUrl: href.isNotEmpty ? href : widget.sourceUrl,
@@ -333,13 +416,18 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
         ogImage: data['ogImage']?.toString() ?? '',
         canonicalUrl: data['canonical']?.toString() ?? '',
         pinUrl: data['pinUrl']?.toString() ?? '',
+        // 只有在真正的 Google 地圖單店頁面才允許用 title 備援，絕不把搜尋頁或文章頁抬頭當店名
+        allowTitleFallback:
+            isMapsPage && hasPlacePanel && !widget.lookupByAddressMode,
+        searchedAddress: widget.searchedAddress,
       );
 
       final hasExactCoords =
           hasValidCoordinates(result.latitude, result.longitude) &&
               !result.isViewportCoordinate;
-      final hasCore = result.name.isNotEmpty &&
-          (result.address.isNotEmpty || hasExactCoords);
+      final hasRealName = result.name.isNotEmpty;
+      final hasCore =
+          hasRealName && (result.address.isNotEmpty || hasExactCoords);
       final hasExtras = result.phone.isNotEmpty || result.hours.isNotEmpty;
 
       setState(() {
@@ -348,9 +436,16 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
         if (isConsent) {
           _status = '下方出現 Google 同意畫面，請點「全部接受」繼續載入';
         } else if (hasCore && hasExactCoords && hasExtras) {
-          _status = '已取得完整店家資訊，即將自動代入…';
+          _status = '已取得真實店名與完整資訊，即將自動代入…';
+        } else if (widget.lookupByAddressMode && !hasRealName) {
+          if (hasResultList || hasPlacePanel) {
+            _status = '已定位到此地址！請在下方點選「在這個地點」或清單裡的店家名稱，'
+                '若該地址沒有登記店家也可按「套用目前資料」更新座標。';
+          } else {
+            _status = '正在 Google 地圖查詢此地址的店家資料…';
+          }
         } else if (hasCore) {
-          _status = '已抓到基本資料，正在等待電話／營業時間與精準座標…';
+          _status = '已抓到店名「${result.name}」，正在等待電話／營業時間與精準座標…';
         } else {
           _status = '正在等待 Google 地圖渲染店家卡片…';
         }
@@ -362,12 +457,13 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
       }
       if (hasCore && hasExactCoords) {
         _stableTicks++;
-        // 已拿到精準座標與店名，再多等約 2.5 秒看電話/營業時間是否載入，沒提供就自動完成
         if (_stableTicks >= 3) {
           _finish(MapsWebViewOutcome(result: result));
           return;
         }
-      } else if (hasCore && result.address.isNotEmpty) {
+      } else if (!widget.lookupByAddressMode &&
+          hasCore &&
+          result.address.isNotEmpty) {
         _stableTicks++;
         if (_stableTicks >= 5) {
           _finish(MapsWebViewOutcome(result: result));
@@ -381,7 +477,6 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
     }
   }
 
-  /// 相容 Android（雙層 JSON 字串）與 iOS（單層 JSON 字串）回傳格式
   static Map<String, dynamic>? _decodeJsResult(Object? raw) {
     if (raw == null) return null;
     if (raw is Map<String, dynamic>) return raw;
@@ -436,9 +531,11 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
     final hasPin = latest != null &&
         hasValidCoordinates(latest.latitude, latest.longitude);
     final controller = _controller;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final webHeight = (screenHeight * 0.42).clamp(260.0, 380.0);
 
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 480),
@@ -458,7 +555,7 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      '解析 Google 地圖',
+                      widget.dialogTitle,
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
@@ -500,7 +597,7 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
             const SizedBox(height: 10),
             const Divider(height: 1),
             SizedBox(
-              height: 280,
+              height: webHeight,
               child: controller == null
                   ? const Center(child: CircularProgressIndicator())
                   : WebViewWidget(controller: controller),
@@ -513,11 +610,13 @@ class _MapsWebViewImportDialogState extends State<_MapsWebViewImportDialog> {
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  TextButton(
-                    onPressed: () =>
-                        _finish(const MapsWebViewOutcome(fallbackToHttp: true)),
-                    child: const Text('改用快速解析'),
-                  ),
+                  if (!widget.lookupByAddressMode)
+                    TextButton(
+                      onPressed: () => _finish(
+                        const MapsWebViewOutcome(fallbackToHttp: true),
+                      ),
+                      child: const Text('改用快速解析'),
+                    ),
                   FilledButton(
                     onPressed: latest != null && latest.hasAnyInfo
                         ? () => _finish(MapsWebViewOutcome(result: latest))

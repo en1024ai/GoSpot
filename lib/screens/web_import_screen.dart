@@ -8,12 +8,15 @@ import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../services/storage_service.dart';
 import '../services/web_import_service.dart';
+import '../utils/coordinates.dart';
+import '../widgets/address_actions.dart';
 import '../widgets/bottom_safe.dart';
+import '../widgets/maps_webview_importer.dart';
 
 /// 網路匯入：依縣市／地區、來源類型、指定網紅／網站／YouTuber 名稱
 /// 收集公開介紹。預設免申請、免填 key，直接用公開搜尋收集；
 /// 進階模式可填 Gemini API key（只存手機本機）改用 AI 收集。
-/// 結果先進候選清單，勾選後才加入收藏並註明來源。
+/// 結果先進候選清單，支援「依地址從 Google 地圖修正」真實店名與精準座標，勾選後才加入收藏。
 class WebImportScreen extends StatefulWidget {
   const WebImportScreen({
     super.key,
@@ -41,9 +44,11 @@ class _WebImportScreenState extends State<WebImportScreen> {
   int _count = 5;
 
   bool _collecting = false;
+  int? _fixingIndex;
   String? _message;
   List<WebImportCandidate> _candidates = [];
   final Set<int> _checked = {};
+  final Set<int> _fixedIndexes = {};
 
   // 候選清單篩選
   String _candidateCategory = '全部';
@@ -85,6 +90,91 @@ class _WebImportScreenState extends State<WebImportScreen> {
     });
   }
 
+  ({String county, String district}) _splitCountyDistrict(String region) {
+    final normalized = region.trim().replaceAll('臺', '台');
+    for (final county in kTaiwanRegions.keys) {
+      final normCounty = county.replaceAll('臺', '台');
+      if (normalized.startsWith(normCounty)) {
+        final rest = normalized.substring(normCounty.length).trim();
+        return (county: county, district: rest);
+      }
+    }
+    final m = RegExp(
+      r'^([\u4e00-\u9fff]{2,3}[縣市])([\u4e00-\u9fff]{1,4}[區鄉鎮市])?',
+    ).firstMatch(normalized);
+    if (m != null) {
+      return (county: m.group(1) ?? '', district: m.group(2) ?? '');
+    }
+    return (county: '', district: '');
+  }
+
+  /// 依候選店家的地址開啟 Google 地圖修正店名（取代網頁文章抬頭）、座標、電話與營業時間。
+  Future<void> _fixCandidateFromGoogleMaps(int index) async {
+    if (index < 0 || index >= _candidates.length) return;
+    final candidate = _candidates[index];
+    final query = candidate.address.trim().isNotEmpty
+        ? candidate.address.trim()
+        : '${candidate.region} ${candidate.name}'.trim();
+    if (query.isEmpty) return;
+
+    setState(() => _fixingIndex = index);
+    try {
+      final outcome = await MapsWebViewImporter.lookupByAddress(
+        context,
+        address: query,
+      );
+      if (!mounted) return;
+      if (outcome.cancelled) return;
+
+      final result = outcome.result;
+      if (result == null || !result.hasAnyInfo) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('未從 Google 地圖取得可修正的店家資料')),
+        );
+        return;
+      }
+
+      final splitRegion = _splitCountyDistrict(result.region);
+      final updatedCounty =
+          splitRegion.county.isNotEmpty ? splitRegion.county : candidate.county;
+      final updatedDistrict = splitRegion.district.isNotEmpty
+          ? splitRegion.district
+          : candidate.district;
+      final hasCoords = hasValidCoordinates(result.latitude, result.longitude);
+
+      setState(() {
+        _candidates[index] = WebImportCandidate(
+          name: result.name.isNotEmpty ? result.name : candidate.name,
+          category: candidate.category,
+          county: updatedCounty,
+          district: updatedDistrict,
+          address:
+              result.address.isNotEmpty ? result.address : candidate.address,
+          phone: result.phone.isNotEmpty ? result.phone : candidate.phone,
+          hours: result.hours.isNotEmpty ? result.hours : candidate.hours,
+          notes: candidate.notes,
+          sourceType: candidate.sourceType,
+          sourceName: candidate.sourceName,
+          sourceUrl: candidate.sourceUrl,
+          latitude: hasCoords ? result.latitude : candidate.latitude,
+          longitude: hasCoords ? result.longitude : candidate.longitude,
+          coordinateLookupAt:
+              hasCoords ? DateTime.now() : candidate.coordinateLookupAt,
+        );
+        _fixedIndexes.add(index);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '已依 Google 地圖修正為「${_candidates[index].name}」',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _fixingIndex = null);
+    }
+  }
+
   Future<void> _collect() async {
     if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
       setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
@@ -120,13 +210,15 @@ class _WebImportScreenState extends State<WebImportScreen> {
       if (!mounted) return;
       setState(() {
         _candidates = candidates;
+        _fixedIndexes.clear();
         _checked
           ..clear()
           ..addAll(List.generate(candidates.length, (i) => i));
         final note = widget.service.lastCollectNote;
         _message = candidates.isEmpty
             ? '沒有收集到符合條件的公開介紹，換個縣市或名稱再試。'
-            : '收集到 ${candidates.length} 間候選，勾選後加入收藏。'
+            : '收集到 ${candidates.length} 間候選。若店名顯示成文章標題，'
+                '可按卡片上的「依地址從 Google 地圖修正」再加入收藏。'
                 '${note == null ? '' : '\n$note'}';
       });
     } on WebImportNotConfiguredException catch (e) {
@@ -171,8 +263,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
       _collecting = true;
       _message = '加入收藏中，依地址補座標…';
     });
-    // 沒有座標的候選，加入前依地址定位寫入座標欄位（定位不到留白並記錄，
-    // 之後可在地圖按「補齊座標」重試或編輯手動填座標）。
     final prepared = <WebImportCandidate>[];
     var geocoded = 0;
     var withoutCoordinates = 0;
@@ -205,7 +295,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
         prepared.add(c.copyWith(coordinateLookupAt: DateTime.now()));
       }
       if (i < selected.length - 1) {
-        // Nominatim 使用政策：不要高頻查詢
         await Future<void>.delayed(const Duration(milliseconds: 1100));
       }
     }
@@ -227,6 +316,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final districts = _county.isEmpty
         ? const <String>[]
         : (kTaiwanRegions[_county] ?? const <String>[]);
@@ -252,15 +342,14 @@ class _WebImportScreenState extends State<WebImportScreen> {
                 children: [
                   Text(
                     '從網路公開介紹收集',
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: theme.textTheme.titleMedium,
                   ),
                   const SizedBox(height: 4),
                   const Text(
                     '不用申請、不用填 key，直接按「開始收集」就能用。'
-                    '依縣市地區、來源類型或指定網紅／網站／YouTuber 名稱，'
-                    '收集公開介紹的美食景點；每間會註明收集來源並附原始連結。'
-                    '免申請模式結果可能比較粗（偶爾抓到清單文章、地址可能留白），'
-                    '勾選前請先看一下候選內容。',
+                    '免申請模式的店名是由網頁文章標題整理而來，'
+                    '收到候選後可直接按「依地址從 Google 地圖修正」，'
+                    '把店名、座標、電話與營業時間一次修正成 Google 地圖資料。',
                   ),
                   const SizedBox(height: 16),
                   Row(
@@ -464,7 +553,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                   children: [
                     Text(
                       '候選清單（勾選後加入收藏）',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: 12),
                     Wrap(
@@ -540,38 +629,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
             ),
             const SizedBox(height: 12),
             for (final i in visible) ...[
-              Card(
-                child: CheckboxListTile(
-                  value: _checked.contains(i),
-                  onChanged: (checked) => setState(() {
-                    if (checked == true) {
-                      _checked.add(i);
-                    } else {
-                      _checked.remove(i);
-                    }
-                  }),
-                  title: Text(_candidates[i].name),
-                  subtitle: Text(
-                    [
-                      _candidates[i].category,
-                      if (_candidates[i].region.isNotEmpty)
-                        _candidates[i].region,
-                      if (_candidates[i].address.isNotEmpty)
-                        _candidates[i].address,
-                      if (_candidates[i].hasCoordinates)
-                        '座標：${_candidates[i].latitude!.toStringAsFixed(6)}, '
-                            '${_candidates[i].longitude!.toStringAsFixed(6)}'
-                      else if (_candidates[i].address.trim().isNotEmpty)
-                        '尚無座標，加入時會依地址自動補'
-                      else
-                        '尚無座標也沒有地址，加入後請編輯補地址或座標',
-                      if (_candidates[i].sourceLabel.isNotEmpty)
-                        '收集來源：${_candidates[i].sourceLabel}',
-                    ].join('\n'),
-                  ),
-                  isThreeLine: true,
-                ),
-              ),
+              _buildCandidateCard(context, i),
               const SizedBox(height: 8),
             ],
             FilledButton.icon(
@@ -580,6 +638,139 @@ class _WebImportScreenState extends State<WebImportScreen> {
               label: Text('加入勾選的 ${_checked.length} 間到收藏'),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCandidateCard(BuildContext context, int i) {
+    final c = _candidates[i];
+    final theme = Theme.of(context);
+    final address = c.address.trim();
+    final isFixing = _fixingIndex == i;
+    final isFixed = _fixedIndexes.contains(i);
+
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CheckboxListTile(
+            value: _checked.contains(i),
+            onChanged: (checked) => setState(() {
+              if (checked == true) {
+                _checked.add(i);
+              } else {
+                _checked.remove(i);
+              }
+            }),
+            title: Row(
+              children: [
+                Expanded(child: Text(c.name)),
+                if (isFixed) ...[
+                  const SizedBox(width: 6),
+                  const Chip(
+                    label: Text('已修正', style: TextStyle(fontSize: 11)),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                  ),
+                ],
+              ],
+            ),
+            subtitle: Text(
+              [
+                '${c.category}${c.region.isNotEmpty ? '・${c.region}' : ''}',
+                if (c.phone.isNotEmpty) '電話：${c.phone}',
+                if (c.hours.isNotEmpty) '營業：${c.hours}',
+                if (c.hasCoordinates)
+                  '座標：${c.latitude!.toStringAsFixed(6)}, '
+                      '${c.longitude!.toStringAsFixed(6)}'
+                else if (address.isNotEmpty)
+                  '尚無座標，可按下方 Google 地圖修正，或加入時依地址補'
+                else
+                  '尚無座標也沒有地址，加入後請編輯補地址或座標',
+                if (c.sourceLabel.isNotEmpty) '收集來源：${c.sourceLabel}',
+              ].join('\n'),
+            ),
+            isThreeLine: true,
+          ),
+          if (address.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => showAddressActions(context, address),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.place_outlined,
+                              size: 18,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                address,
+                                style: TextStyle(
+                                  color: theme.colorScheme.primary,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.copy_outlined, size: 18),
+                    tooltip: '一點複製地址',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => copyAddressToClipboard(context, address),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.location_searching, size: 18),
+                    tooltip: '直接開啟 Google Maps 找到位置',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => openAddressInGoogleMaps(context, address),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: _collecting || _fixingIndex != null
+                      ? null
+                      : () => _fixCandidateFromGoogleMaps(i),
+                  icon: isFixing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.manage_search_outlined, size: 18),
+                  label: Text(
+                    isFixing
+                        ? '修正中…'
+                        : (address.isNotEmpty
+                            ? '依地址從 Google 地圖修正'
+                            : '從 Google 地圖搜尋修正'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

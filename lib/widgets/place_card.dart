@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../models/place.dart';
 import '../utils/distance.dart';
+import 'address_actions.dart';
 import 'source_url_actions.dart';
 
 class PlaceCard extends StatelessWidget {
@@ -62,6 +63,7 @@ class PlaceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sourceUrl = place.sourceUrl.trim();
+    final address = place.address.trim();
     return Card(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(24),
@@ -163,9 +165,55 @@ class PlaceCard extends StatelessWidget {
                   ],
                 ),
               ],
-              if (place.address.isNotEmpty) ...[
+              if (address.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                _InfoRow(icon: Icons.place_outlined, text: place.address),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => showAddressActions(context, address),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.place_outlined,
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  address,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.primary,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy_outlined, size: 18),
+                      tooltip: '一點複製地址',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => copyAddressToClipboard(context, address),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.location_searching, size: 18),
+                      tooltip: '直接開啟 Google Maps 找到位置',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          openAddressInGoogleMaps(context, address),
+                    ),
+                  ],
+                ),
               ],
               if (place.hours.isNotEmpty) ...[
                 const SizedBox(height: 4),

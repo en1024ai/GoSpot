@@ -8,6 +8,7 @@ import '../services/coordinate_backfill_service.dart';
 import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../utils/region_scope.dart';
+import '../widgets/address_actions.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
 import '../widgets/source_url_actions.dart';
@@ -1140,12 +1141,70 @@ class _SelectedPlaceCard extends StatelessWidget {
                 ),
               ],
             ),
-            _InfoRow(
-              icon: Icons.place_outlined,
-              text: place.address.isNotEmpty
-                  ? '地址：${place.address}'
-                  : '地址：未填（編輯可補地址）',
-            ),
+            if (place.address.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => showAddressActions(
+                          context,
+                          place.address.trim(),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.place_outlined,
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '地址：${place.address.trim()}',
+                                  style: TextStyle(
+                                    color: theme.colorScheme.primary,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy_outlined, size: 18),
+                      tooltip: '一點複製地址',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => copyAddressToClipboard(
+                        context,
+                        place.address.trim(),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.location_searching, size: 18),
+                      tooltip: '直接開啟 Google Maps 找到位置',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => openAddressInGoogleMaps(
+                        context,
+                        place.address.trim(),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              const _InfoRow(
+                icon: Icons.place_outlined,
+                text: '地址：未填（編輯可補地址）',
+              ),
             _InfoRow(
               icon: Icons.pin_drop_outlined,
               text: place.hasCoordinates

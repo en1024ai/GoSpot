@@ -48,9 +48,10 @@ class MapsImportException implements Exception {
   String toString() => message;
 }
 
-/// Google 地圖分享連結匯入（免 API key：支援 WebView 完整解析與 HTTP 快速備援）。
+/// Google 地圖分享連結匯入（免 API key：支援 WebView 完整解析、依地址修正與 HTTP 快速備援）。
 ///
-/// 資料來源依序：WebView 完整渲染頁面的最終網址與 DOM（店名、地址、電話、營業時間、精準圖釘座標），
+/// 資料來源依序：WebView 完整渲染頁面的最終網址與 Google 地圖店家卡片 DOM
+/// （店名、地址、電話、營業時間、精準圖釘座標），
 /// 或 HTTP 手動追蹤轉址鏈的每一跳網址、目標頁面 meta/title/單店靜態圖座標、
 /// 以及分享文字本身（iPhone/Android 分享常含店名＋地址＋連結）。
 class MapsImportService {
@@ -132,7 +133,19 @@ class MapsImportService {
     return (url: url, shareText: shareText);
   }
 
+  /// 建立以地址查詢 Google 地圖的標準網址。
+  static String buildAddressSearchUrl(String address) {
+    return Uri.https('www.google.com', '/maps/search/', {
+      'api': '1',
+      'query': address.trim(),
+    }).toString();
+  }
+
   /// 將 WebView 渲染完成後擷取的網址與頁面 DOM 資料整合清理成標準 MapsImportResult。
+  ///
+  /// - [allowTitleFallback]：僅在確認位於 Google 地圖單店頁面時才允許用網頁標題補店名，
+  ///   避免把搜尋頁或一般網頁的抬頭誤當成店名。
+  /// - [searchedAddress]：若為「依地址修正」模式，避免把搜尋地址本身誤認成店名。
   static MapsImportResult buildResultFromWebView({
     required String sourceUrl,
     required String finalUrl,
@@ -146,26 +159,42 @@ class MapsImportService {
     String ogImage = '',
     String canonicalUrl = '',
     String pinUrl = '',
+    bool allowTitleFallback = true,
+    String searchedAddress = '',
   }) {
     MapsImportResult? merged;
     void mergeIn(MapsImportResult candidate) {
       merged = merged == null ? candidate : _mergeStatic(merged!, candidate);
     }
 
-    // 1. 先從 DOM 擷取的結構化欄位建立結果（完整度與精準度最高）
+    // 1. 先從 Google 地圖店家卡片 DOM 擷取的結構化欄位建立結果（最可靠，絕非網頁抬頭）
     final domNameRaw = rawName.trim();
     final domAddrRaw = _cleanDomAddress(rawAddress);
     final domNameSplit = _smartSplitNameAddress(domNameRaw);
     final domAddrSplit = _smartSplitNameAddress(domAddrRaw);
 
-    var domName = !_isBoilerplateTitle(domNameSplit.name)
-        ? domNameSplit.name
-        : (!_isBoilerplateTitle(domNameRaw) ? domNameRaw : '');
+    var domName = '';
+    if (!_isBoilerplateTitle(domNameSplit.name)) {
+      domName = domNameSplit.name;
+    } else if (domNameSplit.address.isEmpty &&
+        !_isBoilerplateTitle(domNameRaw) &&
+        !_looksLikePureAddress(domNameRaw)) {
+      // 只有當 domNameRaw 本身不是純地址時才採信，避免把門牌頁的 h1 地址填成店名
+      domName = domNameRaw;
+    }
+
     var domAddr = domAddrSplit.address.isNotEmpty
         ? domAddrSplit.address
         : (domAddrRaw.isNotEmpty ? domAddrRaw : domNameSplit.address);
-    if (domName.isEmpty && domAddrSplit.name.isNotEmpty) {
+    if (domName.isEmpty &&
+        domAddrSplit.name.isNotEmpty &&
+        !_looksLikePureAddress(domAddrSplit.name)) {
       domName = domAddrSplit.name;
+    }
+
+    if (searchedAddress.trim().isNotEmpty &&
+        _isSameAsAddress(domName, searchedAddress)) {
+      domName = '';
     }
 
     final domPhone = _cleanDomPhone(rawPhone);
@@ -189,7 +218,23 @@ class MapsImportService {
     for (final candidateUrl in [finalUrl, pinUrl, canonicalUrl, sourceUrl]) {
       final uri = Uri.tryParse(candidateUrl.trim());
       if (uri != null && uri.hasScheme) {
-        mergeIn(parseMapsUrl(uri, sourceUrl: sourceUrl));
+        final parsed = parseMapsUrl(uri, sourceUrl: sourceUrl);
+        final filteredName = (searchedAddress.trim().isNotEmpty &&
+                _isSameAsAddress(parsed.name, searchedAddress))
+            ? ''
+            : parsed.name;
+        mergeIn(
+          MapsImportResult(
+            name: filteredName,
+            address: parsed.address,
+            region: parsed.region,
+            latitude: parsed.latitude,
+            longitude: parsed.longitude,
+            sourceUrl: parsed.sourceUrl,
+            warnings: parsed.warnings,
+            isViewportCoordinate: parsed.isViewportCoordinate,
+          ),
+        );
       }
     }
 
@@ -215,40 +260,56 @@ class MapsImportService {
       }
     }
 
-    // 4. 用 og:title / document.title 補店名與地址
-    for (final titleText in [ogTitle, pageTitle]) {
-      final cleaned = titleText
-          .replaceAll(RegExp(r'\s*[-–—|]\s*Google\s*(地圖|Maps).*$'), '')
-          .trim();
-      if (cleaned.isEmpty || _isBoilerplateTitle(cleaned)) continue;
-      final parts = cleaned.split(RegExp(r'\s*[·・]\s*'));
-      if (parts.length > 1) {
-        final first = parts.first.trim();
-        final restSplit = _smartSplitNameAddress(parts.sublist(1).join(' '));
-        mergeIn(
-          MapsImportResult(
-            name: _isBoilerplateTitle(first) ? '' : first,
-            address: restSplit.address,
-            region: restSplit.region,
-            latitude: null,
-            longitude: null,
-            sourceUrl: sourceUrl,
-            warnings: const [],
-          ),
-        );
-      } else {
-        final split = _smartSplitNameAddress(cleaned);
-        mergeIn(
-          MapsImportResult(
-            name: split.name,
-            address: split.address,
-            region: split.region,
-            latitude: null,
-            longitude: null,
-            sourceUrl: sourceUrl,
-            warnings: const [],
-          ),
-        );
+    // 4. 僅在允許時，才用 Google 地圖頁面的 og:title / document.title 補缺（並排除網頁文章抬頭與搜尋頁抬頭）
+    if (allowTitleFallback) {
+      for (final titleText in [ogTitle, pageTitle]) {
+        final cleaned = _stripGoogleSuffix(titleText);
+        if (cleaned.isEmpty ||
+            _isBoilerplateTitle(cleaned) ||
+            _looksLikeWebpageHeadline(cleaned)) {
+          continue;
+        }
+        final parts = cleaned.split(RegExp(r'\s*[·・]\s*'));
+        if (parts.length > 1) {
+          final first = parts.first.trim();
+          final restSplit = _smartSplitNameAddress(parts.sublist(1).join(' '));
+          final validFirst = (!_isBoilerplateTitle(first) &&
+                  !_looksLikePureAddress(first) &&
+                  !(searchedAddress.trim().isNotEmpty &&
+                      _isSameAsAddress(first, searchedAddress)))
+              ? first
+              : '';
+          mergeIn(
+            MapsImportResult(
+              name: validFirst,
+              address: restSplit.address,
+              region: restSplit.region,
+              latitude: null,
+              longitude: null,
+              sourceUrl: sourceUrl,
+              warnings: const [],
+            ),
+          );
+        } else {
+          final split = _smartSplitNameAddress(cleaned);
+          final validName = (!_isBoilerplateTitle(split.name) &&
+                  !_looksLikePureAddress(split.name) &&
+                  !(searchedAddress.trim().isNotEmpty &&
+                      _isSameAsAddress(split.name, searchedAddress)))
+              ? split.name
+              : '';
+          mergeIn(
+            MapsImportResult(
+              name: validName,
+              address: split.address,
+              region: split.region,
+              latitude: null,
+              longitude: null,
+              sourceUrl: sourceUrl,
+              warnings: const [],
+            ),
+          );
+        }
       }
     }
 
@@ -257,14 +318,74 @@ class MapsImportService {
       mergeIn(_parseShareTextStatic(shareText, sourceUrl: sourceUrl));
     }
 
-    return _finalizeResultStatic(merged!);
+    return _finalizeResultStatic(merged!, searchedAddress: searchedAddress);
+  }
+
+  static bool _looksLikePureAddress(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return false;
+    final match = _addrWithNumPattern.firstMatch(t) ??
+        _addrNoNumPattern.firstMatch(t);
+    if (match == null) return false;
+    final rest =
+        (t.substring(0, match.start) + t.substring(match.end)).trim();
+    final cleanedRest = rest
+        .replaceAll(RegExp(r'^[\s,，、;；·・|\-–—:：()（）]+'), '')
+        .replaceAll(RegExp(r'[\s,，、;；·・|\-–—:：()（）]+$'), '')
+        .replaceAll(RegExp(r'^(?:\d{3,6}|台灣|臺灣)+$'), '')
+        .trim();
+    return cleanedRest.isEmpty;
+  }
+
+  static bool _isSameAsAddress(String candidate, String address) {
+    final a = _normalizeForCompare(candidate);
+    final b = _normalizeForCompare(address);
+    if (a.isEmpty || b.isEmpty) return false;
+    return a == b || (a.length >= 6 && b.contains(a));
+  }
+
+  static String _normalizeForCompare(String text) {
+    var t = text.trim().replaceAll('臺', '台');
+    t = t.replaceFirst(RegExp(r'^\d{3,6}\s*'), '');
+    t = t.replaceFirst(RegExp(r'^(?:台灣)\s*'), '');
+    return t.replaceAll(RegExp(r'[\s,，、;；·・\-–—]+'), '').toLowerCase();
+  }
+
+  /// 過濾明顯屬於部落格／媒體文章抬頭而非單店店名的長標題。
+  static bool _looksLikeWebpageHeadline(String text) {
+    final t = text.trim();
+    if (t.length >= 34 &&
+        (t.contains('｜') ||
+            t.contains('！') ||
+            t.contains('必吃') ||
+            t.contains('推薦') ||
+            t.contains('食記') ||
+            t.contains('懶人包') ||
+            t.contains('攻略'))) {
+      return true;
+    }
+    return false;
+  }
+
+  static String _stripGoogleSuffix(String text) {
+    return text
+        .replaceAll(
+          RegExp(
+            r'\s*[-–—|]\s*Google\s*(地圖|Maps|搜尋|Search).*$',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
   }
 
   static String _cleanDomAddress(String raw) {
     var text = raw.trim();
     if (text.isEmpty) return '';
-    text = text.replaceFirst(RegExp(r'^(?:地址|Address)\s*[:：]\s*', caseSensitive: false), '');
-    // 移除 Google Maps 圖示字元（Private Use Area Unicode）
+    text = text.replaceFirst(
+      RegExp(r'^(?:地址|Address)\s*[:：]\s*', caseSensitive: false),
+      '',
+    );
     text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '').trim();
     text = text.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
     return text;
@@ -273,7 +394,10 @@ class MapsImportService {
   static String _cleanDomPhone(String raw) {
     var text = raw.trim();
     if (text.isEmpty) return '';
-    text = text.replaceFirst(RegExp(r'^(?:phone:tel:|tel:|電話|Phone)\s*[:：]?\s*', caseSensitive: false), '');
+    text = text.replaceFirst(
+      RegExp(r'^(?:phone:tel:|tel:|電話|Phone)\s*[:：]?\s*', caseSensitive: false),
+      '',
+    );
     text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '').trim();
     final match = RegExp(
       r'(\+?886[- ]?\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4}|0\d{1,2}[- ]?\d{3,4}[- ]?\d{3,4})',
@@ -288,15 +412,21 @@ class MapsImportService {
     var text = raw.trim();
     if (text.isEmpty) return '';
     text = text.replaceAll(RegExp(r'[\uE000-\uF8FF]'), '');
-    text = text.replaceFirst(RegExp(r'^(?:營業時間|Hours)\s*[:：]\s*', caseSensitive: false), '');
-    // 移除 Google Maps 常見尾端提示字
-    text = text.replaceAll(RegExp(r'隱藏本週營業時間|查看本週營業時間|建議修改時間|Hide open hours for the week|Suggest new hours'), '');
+    text = text.replaceFirst(
+      RegExp(r'^(?:營業時間|Hours)\s*[:：]\s*', caseSensitive: false),
+      '',
+    );
+    text = text.replaceAll(
+      RegExp(
+        r'隱藏本週營業時間|查看本週營業時間|建議修改時間|Hide open hours for the week|Suggest new hours',
+      ),
+      '',
+    );
     text = text.replaceAll(RegExp(r'\s*[;；]\s*'), '；');
     text = text.replaceAll(RegExp(r'[\r\n]+'), '；');
     text = text.replaceAll(RegExp(r'\s{2,}'), ' ');
     text = text.replaceAll(RegExp(r'；{2,}'), '；');
     text = text.replaceAll(RegExp(r'^[；、,.\s]+|[；、,.\s]+$'), '');
-    // 過長時避免塞入整頁雜訊
     if (text.length > 260) {
       text = text.substring(0, 260).trim();
     }
@@ -333,7 +463,6 @@ class MapsImportService {
     if (needsFetch) {
       final resolved = await _resolve(initialUri);
       resolvedBody = resolved.body;
-      // 優先從轉址鏈末端往回合併，最精準的 /place/ 與 !8m2!3d!4d 會最先套用
       for (final uri in resolved.uris.reversed) {
         mergeIn(parseMapsUrl(uri, sourceUrl: url));
       }
@@ -342,7 +471,6 @@ class MapsImportService {
 
     var result = merged!;
 
-    // 用轉址頁面 HTML / meta / canonical / og:url 補齊店名、地址、精準座標、電話、營業時間
     if (resolvedBody.isNotEmpty) {
       for (final extra in _extractExtraUrls(resolvedBody)) {
         final extraUri = Uri.tryParse(_decodeEntities(extra));
@@ -353,7 +481,6 @@ class MapsImportService {
       result = _mergeStatic(result, parseMapsHtml(resolvedBody, sourceUrl: url));
     }
 
-    // 再用分享文字補缺
     if (shareText.isNotEmpty &&
         (result.name.isEmpty || result.address.isEmpty)) {
       result = _mergeStatic(
@@ -362,7 +489,6 @@ class MapsImportService {
       );
     }
 
-    // 最終清理：確保店名不會夾帶地址或系統英文簡介，且有地址就一定推導出地區
     result = _finalizeResultStatic(result);
 
     if (result.name.isEmpty &&
@@ -412,7 +538,6 @@ class MapsImportService {
     return isGoogle && uri.path.startsWith('/maps');
   }
 
-  /// 手動逐跳追蹤轉址，避免 Dart http.Client 隱藏轉址後的真實 URL。
   Future<({List<Uri> uris, String body})> _resolve(Uri startUri) async {
     final visitedUris = <Uri>[startUri];
     final seen = <String>{startUri.toString()};
@@ -632,7 +757,8 @@ class MapsImportService {
     var result = text.trim();
     result = result.replaceAll(RegExp(r'^[\s,，、;；·・|\-–—:：]+'), '');
     result = result.replaceAll(RegExp(r'[\s,，、;；·・|\-–—:：]+$'), '');
-    final wrapped = RegExp(r'^[（(【\[]([^（）()【\]]+)[）)\]】]$').firstMatch(result);
+    final wrapped =
+        RegExp(r'^[（(【\[]([^（）()【\]]+)[）)\]】]$').firstMatch(result);
     if (wrapped != null) {
       result = wrapped.group(1)!.trim();
     }
@@ -671,8 +797,9 @@ class MapsImportService {
     if (!aValidName) {
       name = bValidName ? b.name : '';
     } else if (bValidName &&
-        _looksLikeContainsAddress(a.name) &&
-        !_looksLikeContainsAddress(b.name)) {
+        (_looksLikeContainsAddress(a.name) || _looksLikeWebpageHeadline(a.name)) &&
+        !_looksLikeContainsAddress(b.name) &&
+        !_looksLikeWebpageHeadline(b.name)) {
       name = b.name;
     } else {
       name = a.name;
@@ -730,8 +857,11 @@ class MapsImportService {
     );
   }
 
-  static MapsImportResult _finalizeResultStatic(MapsImportResult raw) {
-    var name = raw.name.trim();
+  static MapsImportResult _finalizeResultStatic(
+    MapsImportResult raw, {
+    String searchedAddress = '',
+  }) {
+    var name = _stripGoogleSuffix(raw.name.trim());
     var address = raw.address.trim();
     var region = raw.region.trim();
 
@@ -748,7 +878,12 @@ class MapsImportService {
       if (region.isEmpty) region = _deriveRegionSafe(address);
     }
 
-    if (_isBoilerplateTitle(name)) name = '';
+    if (_isBoilerplateTitle(name) ||
+        _looksLikePureAddress(name) ||
+        (searchedAddress.trim().isNotEmpty &&
+            _isSameAsAddress(name, searchedAddress))) {
+      name = '';
+    }
 
     final usableCoords = _isUsableCoordinates(raw.latitude, raw.longitude);
     final lat = usableCoords ? raw.latitude : null;
@@ -876,7 +1011,6 @@ class MapsImportService {
       }
     }
 
-    // 1. 最精準：!8m2!3d<lat>!4d<lng>（單店圖釘座標，同時相容 %21 編碼）
     final exactPinMatches = RegExp(
       r'(?:!|%21)8m2(?:!|%21)3d(-?[0-9.]+)(?:!|%21)4d(-?[0-9.]+)',
       caseSensitive: false,
@@ -886,7 +1020,6 @@ class MapsImportService {
       setCoords(m.group(1), m.group(2));
     }
 
-    // 2. 次精準：!3d<lat>!4d<lng>
     if (lat == null) {
       final pinMatches = RegExp(
         r'(?:!|%21)3d(-?[0-9.]+)(?:!|%21)4d(-?[0-9.]+)',
@@ -898,7 +1031,6 @@ class MapsImportService {
       }
     }
 
-    // 3. pb 參數 !2d<lng>!3d<lat>
     if (lat == null) {
       final m = RegExp(
         r'(?:!|%21)2d(-?[0-9.]+)(?:!|%21)3d(-?[0-9.]+)',
@@ -907,7 +1039,6 @@ class MapsImportService {
       if (m != null) setCoords(m.group(2), m.group(1));
     }
 
-    // 4. ll / center / coordinates 參數
     for (final key in ['ll', 'center', 'coordinates']) {
       if (lat != null) break;
       final v = uri.queryParameters[key];
@@ -957,7 +1088,6 @@ class MapsImportService {
       rawText = coordQuery.group(3)?.trim() ?? '';
     }
 
-    // 5. 最後才退回 @<lat>,<lng>（鏡頭視角中心，標記為 viewport 以便後續被精準圖釘覆蓋）
     if (lat == null) {
       final m = RegExp(r'@(-?[0-9.]+),(-?[0-9.]+)').firstMatch(text);
       if (m != null) setCoords(m.group(1), m.group(2), viewport: true);
@@ -1011,10 +1141,10 @@ class MapsImportService {
     var address = '';
     for (final text in titleCandidates) {
       if (text.isEmpty) continue;
-      final cleaned = text
-          .replaceAll(RegExp(r'\s*[-–—|]\s*Google\s*(地圖|Maps).*$'), '')
-          .trim();
-      if (_isBoilerplateTitle(cleaned)) continue;
+      final cleaned = _stripGoogleSuffix(text);
+      if (_isBoilerplateTitle(cleaned) || _looksLikeWebpageHeadline(cleaned)) {
+        continue;
+      }
 
       final parts = cleaned.split(RegExp(r'\s*[·・]\s*'));
       if (parts.length > 1) {
@@ -1072,7 +1202,7 @@ class MapsImportService {
     if (address.isNotEmpty) {
       name = _stripAddressFromName(name, address);
     }
-    if (_isBoilerplateTitle(name)) name = '';
+    if (_isBoilerplateTitle(name) || _looksLikePureAddress(name)) name = '';
 
     double? lat;
     double? lng;
@@ -1215,7 +1345,15 @@ class MapsImportService {
       'google',
       'google 地圖',
       'google maps',
+      'google 搜尋',
+      'google search',
       'maps',
+      '結果',
+      '搜尋結果',
+      'results',
+      'search results',
+      '無障礙連結',
+      'accessibility links',
       'redirecting',
       'moved temporarily',
       'before you continue',
