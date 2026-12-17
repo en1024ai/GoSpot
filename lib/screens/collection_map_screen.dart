@@ -11,6 +11,7 @@ import '../utils/region_scope.dart';
 import '../widgets/address_actions.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
+import '../widgets/share_place_dialogs.dart';
 import '../widgets/source_url_actions.dart';
 
 /// 分類對應的可愛圖標與顏色（圖標形狀不同，不只靠顏色區分）
@@ -1291,6 +1292,11 @@ class _SelectedPlaceCard extends StatelessWidget {
                   onPressed: onReposition,
                   icon: const Icon(Icons.edit_location_alt_outlined),
                   label: const Text('調整位置'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => copyPlaceShareText(context, place),
+                  icon: const Icon(Icons.share_outlined),
+                  label: const Text('分享'),
                 ),
                 OutlinedButton.icon(
                   onPressed: onEdit,

@@ -115,6 +115,53 @@ class PlaceRepository extends ChangeNotifier {
     return added;
   }
 
+  /// 匯入朋友分享或共用清單中的收藏，自動去重並預設清除對方的到訪紀錄。
+  Future<({int added, int duplicates, int total})> importPlaces(
+    List<Place> incoming, {
+    bool resetVisitCount = true,
+  }) async {
+    final now = DateTime.now();
+    final sanitized = <Place>[];
+    for (var i = 0; i < incoming.length; i++) {
+      final p = incoming[i];
+      if (p.name.trim().isEmpty) continue;
+      sanitized.add(
+        Place(
+          id: '${now.microsecondsSinceEpoch}-imp-$i',
+          name: p.name.trim(),
+          category: kCategories.contains(p.category) ? p.category : '其他',
+          region: p.region.trim(),
+          address: p.address.trim(),
+          phone: p.phone.trim(),
+          hours: p.hours.trim(),
+          notes: p.notes.trim(),
+          sourceUrl: p.sourceUrl.trim(),
+          sourceName: p.sourceName.trim(),
+          sourceType: p.sourceType.trim(),
+          latitude: p.hasCoordinates ? p.latitude : null,
+          longitude: p.hasCoordinates ? p.longitude : null,
+          coordinateLookupAt: p.coordinateLookupAt,
+          coordinateLookupVersion: p.coordinateLookupVersion,
+          visitCount: resetVisitCount ? 0 : p.visitCount,
+          lastVisitedAt: resetVisitCount ? null : p.lastVisitedAt,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    }
+    final result = BackupService.mergePlaces(_places, sanitized);
+    if (result.addedCount > 0) {
+      _places = result.places;
+      notifyListeners();
+      await _storage.savePlaces(_places);
+    }
+    return (
+      added: result.addedCount,
+      duplicates: result.duplicateCount,
+      total: _places.length,
+    );
+  }
+
   /// 套用已驗證的備份。replace=false 合併加入（重複略過、現有保留）；
   /// replace=true 取代目前收藏（呼叫端必須先跟使用者二次確認）。
   /// 回傳實際新增／略過重複／套用後總數，方便畫面回報。

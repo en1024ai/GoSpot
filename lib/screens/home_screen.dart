@@ -10,10 +10,12 @@ import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/place_card.dart';
+import '../widgets/share_place_dialogs.dart';
 import 'backup_screen.dart';
 import 'collection_map_screen.dart';
 import 'place_form_screen.dart';
 import 'radar_screen.dart';
+import 'shared_list_screen.dart';
 import 'web_import_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -45,6 +47,14 @@ class _HomeScreenState extends State<HomeScreen> {
           repository: widget.repository,
           existing: existing,
         ),
+      ),
+    );
+  }
+
+  Future<void> _openSharedLists() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => SharedListScreen(repository: widget.repository),
       ),
     );
   }
@@ -131,6 +141,11 @@ class _HomeScreenState extends State<HomeScreen> {
           appBar: AppBar(
             title: const Text('踩點趣'),
             actions: [
+              IconButton(
+                onPressed: _openSharedLists,
+                icon: const Icon(Icons.groups_outlined),
+                tooltip: '多人共用清單',
+              ),
               TextButton.icon(
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -153,26 +168,27 @@ class _HomeScreenState extends State<HomeScreen> {
           bottomNavigationBar: SafeArea(
             top: false,
             child: NavigationBar(
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (index) => setState(() => _tabIndex = index),
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.list_alt_outlined),
-                label: '清單',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.map_outlined),
-                label: '收藏地圖',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.radar_outlined),
-                label: '雷達地圖',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.travel_explore_outlined),
-                label: '網路匯入',
-              ),
-            ],
+              selectedIndex: _tabIndex,
+              onDestinationSelected: (index) =>
+                  setState(() => _tabIndex = index),
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.list_alt_outlined),
+                  label: '清單',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.map_outlined),
+                  label: '收藏地圖',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.radar_outlined),
+                  label: '雷達地圖',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.travel_explore_outlined),
+                  label: '網路匯入',
+                ),
+              ],
             ),
           ),
           body: !widget.repository.loaded
@@ -248,6 +264,31 @@ class _HomeScreenState extends State<HomeScreen> {
         const Text('出門不用想，附近收藏好的店直接照距離排給你。'),
         const SizedBox(height: 8),
         Text('目前共收藏 ${allPlaces.length} 間'),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () =>
+                  showImportShareDialog(context, widget.repository),
+              icon: const Icon(Icons.move_to_inbox_outlined, size: 18),
+              label: const Text('匯入朋友分享'),
+            ),
+            OutlinedButton.icon(
+              onPressed: allPlaces.isEmpty
+                  ? null
+                  : () => showPickPlacesToShareSheet(context, allPlaces),
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: const Text('挑選分享'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _openSharedLists,
+              icon: const Icon(Icons.groups_outlined, size: 18),
+              label: const Text('共用清單'),
+            ),
+          ],
+        ),
         if (allPlaces.any((p) => !p.hasCoordinates)) ...[
           const SizedBox(height: 8),
           Text(
@@ -296,7 +337,7 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: EdgeInsets.all(24),
               child: Text(
                 '還沒有收藏。按「新增收藏」，貼上 Google 地圖連結自動填入，'
-                '或手動加入你的第一間。',
+                '或按上方「匯入朋友分享」加入親友推薦的店。',
                 textAlign: TextAlign.center,
               ),
             ),

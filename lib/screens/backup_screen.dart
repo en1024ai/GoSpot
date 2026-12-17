@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../widgets/bottom_safe.dart';
 
 import '../services/backup_service.dart';
 import '../services/place_repository.dart';
+import '../widgets/bottom_safe.dart';
+import '../widgets/share_place_dialogs.dart';
+import 'shared_list_screen.dart';
 
 /// 備份／還原收藏：收藏只存在手機本機，換手機、重裝或裝到另一支手機前，
 /// 先複製備份文字保存起來，再到另一支手機貼上還原。
@@ -208,6 +210,66 @@ class _BackupScreenState extends State<BackupScreen> {
               ),
               const SizedBox(height: 8),
               Text('目前共收藏 $currentCount 間'),
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '分享給親友／多人共用清單',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        '不想備份整份清單時，可以只挑選幾間分享給朋友，'
+                        '或使用 Google 試算表與親友共用同一份收藏清單。',
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: _busy || currentCount == 0
+                                ? null
+                                : () => showPickPlacesToShareSheet(
+                                      context,
+                                      widget.repository.places,
+                                    ),
+                            icon: const Icon(Icons.share_outlined),
+                            label: const Text('挑選幾間分享'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => showImportShareDialog(
+                                      context,
+                                      widget.repository,
+                                    ),
+                            icon: const Icon(Icons.move_to_inbox_outlined),
+                            label: const Text('匯入朋友分享'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _busy
+                                ? null
+                                : () => Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (context) => SharedListScreen(
+                                          repository: widget.repository,
+                                        ),
+                                      ),
+                                    ),
+                            icon: const Icon(Icons.groups_outlined),
+                            label: const Text('多人共用清單'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               if (_result != null) ...[
                 const SizedBox(height: 12),
                 Card(

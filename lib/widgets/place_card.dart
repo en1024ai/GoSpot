@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/place.dart';
 import '../utils/distance.dart';
 import 'address_actions.dart';
+import 'share_place_dialogs.dart';
 import 'source_url_actions.dart';
 
 class PlaceCard extends StatelessWidget {
@@ -273,6 +274,11 @@ class PlaceCard extends StatelessWidget {
                     onPressed: () => _launch(context, _googleMapsUri),
                     icon: const Icon(Icons.map_outlined),
                     label: const Text('在 Google Maps 查看'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => copyPlaceShareText(context, place),
+                    icon: const Icon(Icons.share_outlined),
+                    label: const Text('分享這間'),
                   ),
                 ],
               ),

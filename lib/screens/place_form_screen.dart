@@ -4,6 +4,7 @@ import '../models/place.dart';
 import '../services/geocoding_service.dart';
 import '../services/maps_import_service.dart';
 import '../services/place_repository.dart';
+import '../services/share_service.dart';
 import '../utils/coordinates.dart';
 import '../utils/taiwan_address.dart';
 import '../widgets/address_actions.dart';
@@ -151,6 +152,39 @@ class _PlaceFormScreenState extends State<PlaceFormScreen> {
       _importMessage = null;
     });
     try {
+      // 若貼上的是朋友傳來的「踩點趣分享碼」，直接解開第一間帶入表單
+      if (ShareService.containsSharePayload(text)) {
+        final shared = ShareService.decodeShareText(text);
+        final first = shared.places.first;
+        if (!mounted) return;
+        setState(() {
+          if (first.name.isNotEmpty) _nameController.text = first.name;
+          if (kCategories.contains(first.category)) _category = first.category;
+          if (first.region.isNotEmpty) _regionController.text = first.region;
+          if (first.address.isNotEmpty) _addressController.text = first.address;
+          if (first.phone.isNotEmpty) _phoneController.text = first.phone;
+          if (first.hours.isNotEmpty) _hoursController.text = first.hours;
+          if (first.notes.isNotEmpty) _notesController.text = first.notes;
+          if (first.sourceUrl.isNotEmpty) {
+            _sourceUrlController.text = first.sourceUrl;
+          }
+          if (first.sourceName.isNotEmpty) {
+            _sourceNameController.text = first.sourceName;
+          }
+          if (kSourceTypes.contains(first.sourceType)) {
+            _sourceType = first.sourceType;
+          }
+          if (first.hasCoordinates) {
+            _latitudeController.text = formatCoordinate(first.latitude!);
+            _longitudeController.text = formatCoordinate(first.longitude!);
+          }
+          _importMessage = shared.places.length > 1
+              ? '已帶入第 1 間「${first.name}」。這段分享共有 ${shared.places.length} 間，建議回清單按「匯入朋友分享」一次匯入全部。'
+              : '已帶入朋友分享的「${first.name}」，確認後按右上角儲存即可。';
+        });
+        return;
+      }
+
       final extracted = MapsImportService.extractUrlAndShareText(text);
       MapsImportResult? result;
 
