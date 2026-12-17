@@ -9,6 +9,7 @@ import '../services/geocoding_service.dart';
 import '../services/place_repository.dart';
 import '../utils/region_scope.dart';
 import '../widgets/address_actions.dart';
+import '../widgets/collapsible_hours.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/coordinate_backfill_button.dart';
 import '../widgets/share_place_dialogs.dart';
@@ -1214,8 +1215,8 @@ class _SelectedPlaceCard extends StatelessWidget {
             ),
             if (place.phone.isNotEmpty)
               _InfoRow(icon: Icons.phone_outlined, text: '電話：${place.phone}'),
-            if (place.hours.isNotEmpty)
-              _InfoRow(icon: Icons.schedule_outlined, text: place.hours),
+            if (place.hours.trim().isNotEmpty)
+              CollapsibleHoursRow(hours: place.hours),
             if (place.sourceLabel.isNotEmpty)
               _InfoRow(
                 icon: Icons.bookmark_border,

@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/place.dart';
 import '../utils/distance.dart';
 import 'address_actions.dart';
+import 'collapsible_hours.dart';
 import 'share_place_dialogs.dart';
 import 'source_url_actions.dart';
 
@@ -216,9 +217,9 @@ class PlaceCard extends StatelessWidget {
                   ],
                 ),
               ],
-              if (place.hours.isNotEmpty) ...[
+              if (place.hours.trim().isNotEmpty) ...[
                 const SizedBox(height: 4),
-                _InfoRow(icon: Icons.schedule_outlined, text: place.hours),
+                CollapsibleHoursRow(hours: place.hours),
               ],
               if (place.sourceLabel.isNotEmpty) ...[
                 const SizedBox(height: 4),

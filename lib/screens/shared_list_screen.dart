@@ -6,6 +6,7 @@ import '../services/backup_service.dart';
 import '../services/place_repository.dart';
 import '../services/shared_list_service.dart';
 import '../widgets/address_actions.dart';
+import '../widgets/collapsible_hours.dart';
 import '../widgets/bottom_safe.dart';
 import '../widgets/source_url_actions.dart';
 
@@ -870,7 +871,7 @@ class _SharedListDetailScreenState extends State<SharedListDetailScreen> {
                 ],
               ),
             if (p.phone.isNotEmpty) Text('電話：${p.phone}'),
-            if (p.hours.isNotEmpty) Text('營業：${p.hours}'),
+            if (p.hours.trim().isNotEmpty) CollapsibleHoursRow(hours: p.hours),
             if (p.notes.isNotEmpty) Text('備註：${p.notes}'),
             if (sourceUrl.isNotEmpty)
               InkWell(

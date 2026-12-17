@@ -16,17 +16,17 @@ import '../services/web_import_service.dart';
 import '../utils/coordinates.dart';
 import '../widgets/address_actions.dart';
 import '../widgets/bottom_safe.dart';
+import '../widgets/collapsible_hours.dart';
 import '../widgets/maps_webview_importer.dart';
 import '../widgets/source_url_actions.dart';
 import '../widgets/web_page_reader_dialog.dart';
 
-enum _WebImportMode { keyword, url, videoFrame }
+enum _WebImportMode { keyword, url }
 
-/// 網路匯入：支援三種收集方式——
-/// 1. 關鍵字收集（免申請公開搜尋／選填 Gemini API key）
-/// 2. 網址匯入（貼上部落格文章、社群貼文或 YouTube 影片連結，也支援內建瀏覽器讀取）
-/// 3. 影片畫面收集（從 YouTube 影片畫面、多張影片截圖或 15MB 內短影片檔辨識招牌與字幕收集店名）
-/// 所有結果皆先進候選清單，支援「從 Google 地圖修正／補齊地址與座標」，勾選後再加入收藏。
+/// 網路匯入：
+/// - 主畫面保持精簡，提供免申請的「關鍵字收集」與簡化版「網址匯入」。
+/// - 需要 Gemini API Key 的功能（AI 精準收集、影片畫面收集：YouTube 看畫面／多張截圖／短影片檔）
+///   全部集中收合在底部的「進階搜尋（AI 功能）」裡，不使用 AI 時完全不干擾畫面。
 class WebImportScreen extends StatefulWidget {
   const WebImportScreen({
     super.key,
@@ -53,20 +53,20 @@ class _WebImportScreenState extends State<WebImportScreen> {
   final _keywordController = TextEditingController();
   int _count = 5;
 
-  // 模式 2：網址匯入欄位
+  // 模式 2：簡化網址匯入欄位
   final _urlController = TextEditingController();
-  bool _analyzeYouTubeVideo = true;
 
-  // 模式 3：影片畫面收集欄位
+  // 進階搜尋（AI 功能）欄位
+  final _apiKeyController = TextEditingController();
+  bool _showApiKey = false;
+  String _aiCounty = '';
+  String _aiDistrict = '';
   final _videoYoutubeUrlController = TextEditingController();
   final _videoSourceUrlController = TextEditingController();
   final _videoSourceNameController = TextEditingController();
   final List<({Uint8List bytes, String mimeType, String name})> _screenshots =
       [];
 
-  // 共用 AI 金鑰與地區提示
-  final _apiKeyController = TextEditingController();
-  bool _showApiKey = false;
   final _storage = StorageService();
   final _urlVideoService = UrlVideoImportService();
   final _imagePicker = ImagePicker();
@@ -232,7 +232,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
     }
   }
 
-  /// 模式 1：原本的關鍵字／網紅公開搜尋收集
+  /// 模式 1：關鍵字／網紅公開搜尋收集
   Future<void> _collectByKeyword() async {
     if (_county.isEmpty && _creatorController.text.trim().isEmpty) {
       setState(() => _message = '請選一個縣市，或填寫網紅／網站／YouTuber 名稱。');
@@ -286,15 +286,16 @@ class _WebImportScreenState extends State<WebImportScreen> {
     }
   }
 
-  /// 模式 2：從網址匯入（支援部落格、新聞、社群與 YouTube 影片網址）
+  /// 模式 2（簡化網址匯入）與 進階搜尋內的 YouTube 看畫面共用
   Future<void> _collectFromUrl({
     required String rawInput,
     bool useWebViewReader = false,
-    bool forceYouTubeVideoAnalysis = false,
+    bool analyzeYouTubeVideo = false,
+    String countyHint = '',
   }) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
-      setState(() => _message = '請先貼上要匯入的網頁或 YouTube 影片網址。');
+      setState(() => _message = '請先貼上要匯入的網址。');
       return;
     }
     final extractedUrl = UrlVideoImportService.extractFirstUrl(trimmed);
@@ -330,9 +331,8 @@ class _WebImportScreenState extends State<WebImportScreen> {
       final outcome = await _urlVideoService.importFromUrl(
         rawInput: trimmed,
         apiKey: _apiKeyController.text,
-        countyHint: '$_county$_district',
-        analyzeYouTubeVideo:
-            forceYouTubeVideoAnalysis || _analyzeYouTubeVideo,
+        countyHint: countyHint,
+        analyzeYouTubeVideo: analyzeYouTubeVideo && _hasApiKey,
         preloadedText: preloadedText,
         preloadedTitle: preloadedTitle,
         preloadedMapsLinks: preloadedLinks,
@@ -362,7 +362,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
     setState(() => controller.text = text);
   }
 
-  /// 模式 3A：從相簿挑選多張影片畫面截圖
+  /// 進階搜尋：挑選影片畫面截圖（最多 8 張）
   Future<void> _pickVideoScreenshots() async {
     try {
       final picked = await _imagePicker.pickMultiImage(
@@ -417,7 +417,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
             .map((e) => (bytes: e.bytes, mimeType: e.mimeType))
             .toList(),
         apiKey: _apiKeyController.text,
-        countyHint: '$_county$_district',
+        countyHint: '$_aiCounty$_aiDistrict',
         sourceUrl: _videoSourceUrlController.text.trim(),
         sourceName: _videoSourceNameController.text.trim(),
         onProgress: (m) {
@@ -435,7 +435,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
     }
   }
 
-  /// 模式 3B：從手機相簿選擇短影片檔（15MB 內）直接掃描畫面收集店名
+  /// 進階搜尋：挑選手機短影片檔（15MB 內）掃描畫面
   Future<void> _pickAndAnalyzeVideoFile() async {
     try {
       final picked = await _imagePicker.pickVideo(
@@ -464,7 +464,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
         bytes: bytes,
         mimeType: _guessVideoMime(picked.name),
         apiKey: _apiKeyController.text,
-        countyHint: '$_county$_district',
+        countyHint: '$_aiCounty$_aiDistrict',
         sourceUrl: _videoSourceUrlController.text.trim(),
         sourceName: _videoSourceNameController.text.trim(),
         onProgress: (m) {
@@ -579,125 +579,59 @@ class _WebImportScreenState extends State<WebImportScreen> {
     });
   }
 
-  Widget _buildCountyDistrictRow(List<String> districts) {
-    return Row(
-      children: [
-        Expanded(
-          child: DropdownButtonFormField<String>(
-            value: _county,
-            decoration: const InputDecoration(labelText: '縣市（選填提示）'),
-            items: [
-              const DropdownMenuItem(value: '', child: Text('不限縣市')),
-              for (final county in kTaiwanRegions.keys)
-                DropdownMenuItem(value: county, child: Text(county)),
-            ],
-            onChanged: (value) => setState(() {
-              _county = value ?? '';
-              _district = '';
-            }),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: DropdownButtonFormField<String>(
-            value: districts.contains(_district) ? _district : '',
-            decoration: const InputDecoration(labelText: '鄉鎮市區'),
-            items: [
-              const DropdownMenuItem(value: '', child: Text('不限地區')),
-              for (final d in districts)
-                DropdownMenuItem(value: d, child: Text(d)),
-            ],
-            onChanged: districts.isEmpty
-                ? null
-                : (value) => setState(() => _district = value ?? ''),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGeminiKeyExpansion() {
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      title: Row(
-        children: [
-          const Expanded(child: Text('AI 精準收集／影片畫面辨識（Gemini Key）')),
-          Chip(
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            label: Text(
-              _hasApiKey ? '已設定' : '未設定',
-              style: const TextStyle(fontSize: 11),
-            ),
-          ),
-        ],
-      ),
-      subtitle: Text(
-        _hasApiKey
-            ? '已啟用 AI 閱讀網頁與辨識影片畫面店名功能'
-            : '關鍵字與網址匯入免 Key 就能用；填入免費 Gemini Key 可直接辨識影片畫面招牌與字幕',
-      ),
-      children: [
-        TextField(
-          controller: _apiKeyController,
-          obscureText: !_showApiKey,
-          autocorrect: false,
-          enableSuggestions: false,
-          decoration: InputDecoration(
-            labelText: 'Gemini API key（選填）',
-            hintText: '貼上你在 Google AI Studio 申請的免費 key',
-            helperText:
-                'key 只存在這支手機。免費申請方式：到 aistudio.google.com 登入 Google 帳號 → 點「Get API key」→「Create API key」。',
-            helperMaxLines: 3,
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: Icon(
-                    _showApiKey
-                        ? Icons.visibility_off_outlined
-                        : Icons.visibility_outlined,
-                  ),
-                  tooltip: _showApiKey ? '隱藏 key' : '顯示 key',
-                  onPressed: () => setState(() => _showApiKey = !_showApiKey),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  tooltip: '清除已儲存的 key',
-                  onPressed: () async {
-                    _apiKeyController.clear();
-                    await _storage.saveGeminiApiKey('');
-                    if (mounted) {
-                      setState(() => _message = '已清除儲存的 API key。');
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-          onChanged: (value) {
-            _storage.saveGeminiApiKey(value);
-            setState(() {});
-          },
-        ),
-      ],
-    );
-  }
-
   Widget _buildKeywordModeForm(List<String> districts) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          '依縣市地區、來源類型或指定網紅／網站／YouTuber 名稱收集公開介紹。'
-          '收到候選後可直接按「依地址從 Google 地圖修正」校對店名與座標。',
-        ),
-        const SizedBox(height: 14),
-        _buildCountyDistrictRow(districts),
+        const Text('免申請就能用：選縣市地區或指定網紅／網站，直接收集公開介紹。'),
         const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _county,
+                decoration: const InputDecoration(
+                  labelText: '縣市',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('不限縣市')),
+                  for (final county in kTaiwanRegions.keys)
+                    DropdownMenuItem(value: county, child: Text(county)),
+                ],
+                onChanged: (value) => setState(() {
+                  _county = value ?? '';
+                  _district = '';
+                }),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: districts.contains(_district) ? _district : '',
+                decoration: const InputDecoration(
+                  labelText: '鄉鎮市區',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('不限地區')),
+                  for (final d in districts)
+                    DropdownMenuItem(value: d, child: Text(d)),
+                ],
+                onChanged: districts.isEmpty
+                    ? null
+                    : (value) => setState(() => _district = value ?? ''),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
         DropdownButtonFormField<String>(
           value: _category,
-          decoration: const InputDecoration(labelText: '分類'),
+          decoration: const InputDecoration(
+            labelText: '分類',
+            isDense: true,
+          ),
           items: [
             const DropdownMenuItem(value: '', child: Text('全部分類')),
             for (final c in kCategories)
@@ -705,13 +639,14 @@ class _WebImportScreenState extends State<WebImportScreen> {
           ],
           onChanged: (value) => setState(() => _category = value ?? ''),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         const Text('來源類型（可複選，FB／IG 通常比較久）'),
         Wrap(
-          spacing: 8,
+          spacing: 6,
           children: [
             for (final type in kWebSourceTypes)
               FilterChip(
+                visualDensity: VisualDensity.compact,
                 label: Text(type),
                 selected: _sourceTypes.contains(type),
                 onSelected: (selected) => setState(() {
@@ -724,7 +659,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
               ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -733,41 +668,55 @@ class _WebImportScreenState extends State<WebImportScreen> {
                 controller: _creatorController,
                 decoration: const InputDecoration(
                   labelText: '指定網紅／網站／YouTuber 名稱',
-                  hintText: '填了就只收集他介紹過的店家，也可以從名單選',
+                  hintText: '可手動填，或點右側從名單選',
+                  isDense: true,
                 ),
               ),
             ),
             const SizedBox(width: 8),
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(top: 4),
               child: OutlinedButton.icon(
                 onPressed: _pickSourceFromDirectory,
-                icon: const Icon(Icons.list_alt_outlined),
+                icon: const Icon(Icons.list_alt_outlined, size: 18),
                 label: const Text('從名單選'),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _keywordController,
-          decoration: const InputDecoration(
-            labelText: '主題關鍵字',
-            hintText: '例如：拉麵、夜市、親子景點',
-          ),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<int>(
-          value: _count,
-          decoration: const InputDecoration(labelText: '收集數量'),
-          items: const [
-            DropdownMenuItem(value: 5, child: Text('5 間（快速）')),
-            DropdownMenuItem(value: 10, child: Text('10 間')),
-            DropdownMenuItem(value: 20, child: Text('20 間')),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              flex: 2,
+              child: TextField(
+                controller: _keywordController,
+                decoration: const InputDecoration(
+                  labelText: '主題關鍵字',
+                  hintText: '例如：拉麵、夜市',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: DropdownButtonFormField<int>(
+                value: _count,
+                decoration: const InputDecoration(
+                  labelText: '數量',
+                  isDense: true,
+                ),
+                items: const [
+                  DropdownMenuItem(value: 5, child: Text('5 間')),
+                  DropdownMenuItem(value: 10, child: Text('10 間')),
+                  DropdownMenuItem(value: 20, child: Text('20 間')),
+                ],
+                onChanged: (value) => setState(() => _count = value ?? 5),
+              ),
+            ),
           ],
-          onChanged: (value) => setState(() => _count = value ?? 5),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         FilledButton.icon(
           onPressed: _collecting ? null : _collectByKeyword,
           icon: _collecting
@@ -783,24 +732,21 @@ class _WebImportScreenState extends State<WebImportScreen> {
     );
   }
 
-  Widget _buildUrlModeForm(List<String> districts) {
+  /// 簡化版網址匯入：只留一個網址輸入框與兩個清楚按鈕，乾淨不雜亂。
+  Widget _buildSimpleUrlModeForm() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          '貼上任何部落格食記、懶人包網頁、社群貼文或 YouTube 影片連結，'
-          '自動整理出文章或影片裡介紹的所有店家。'
-          '若是需要登入或擋爬蟲的網頁，可改按「用內建瀏覽器讀取」。',
-        ),
+        const Text('貼上部落格食記、懶人包、Google 地圖或 YouTube 網址即可收集店家。'),
         const SizedBox(height: 12),
         TextField(
           controller: _urlController,
           decoration: InputDecoration(
-            labelText: '文章／貼文／YouTube 網址',
-            hintText: 'https://...',
+            labelText: '網址',
+            hintText: '貼上 https://... 連結',
             suffixIcon: IconButton(
               icon: const Icon(Icons.content_paste_outlined),
-              tooltip: '從剪貼簿貼上網址',
+              tooltip: '貼上網址',
               onPressed: () => _pasteIntoController(_urlController),
             ),
           ),
@@ -808,19 +754,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
           minLines: 1,
           maxLines: 3,
         ),
-        const SizedBox(height: 10),
-        _buildCountyDistrictRow(districts),
-        const SizedBox(height: 6),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('YouTube 連結直接觀看影片畫面分析'),
-          subtitle: const Text(
-            '開啟且有填 Gemini Key 時，AI 會直接辨識影片畫面中的招牌與字幕（未填 Key 則改讀標題與資訊欄）',
-          ),
-          value: _analyzeYouTubeVideo,
-          onChanged: (v) => setState(() => _analyzeYouTubeVideo = v),
-        ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -828,7 +762,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
             FilledButton.icon(
               onPressed: _collecting
                   ? null
-                  : () => _collectFromUrl(rawInput: _urlController.text),
+                  : () => _collectFromUrl(
+                        rawInput: _urlController.text,
+                        analyzeYouTubeVideo: false,
+                      ),
               icon: _collecting
                   ? const SizedBox(
                       width: 18,
@@ -836,7 +773,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.link_outlined),
-              label: Text(_collecting ? '解析中…' : '從網址收集店家'),
+              label: Text(_collecting ? '解析中…' : '開始匯入'),
             ),
             if (WebPageReaderDialog.isSupported)
               OutlinedButton.icon(
@@ -845,9 +782,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
                     : () => _collectFromUrl(
                           rawInput: _urlController.text,
                           useWebViewReader: true,
+                          analyzeYouTubeVideo: false,
                         ),
-                icon: const Icon(Icons.open_in_browser_outlined),
-                label: const Text('用內建瀏覽器讀取'),
+                icon: const Icon(Icons.open_in_browser_outlined, size: 18),
+                label: const Text('瀏覽器讀取'),
               ),
           ],
         ),
@@ -855,186 +793,283 @@ class _WebImportScreenState extends State<WebImportScreen> {
     );
   }
 
-  Widget _buildVideoFrameModeForm(List<String> districts) {
+  /// 進階搜尋（集中所有需 Gemini API Key 的功能：AI 精準整理、影片畫面收集）。
+  /// 預設完全收合，讓不使用 AI 的使用者畫面保持乾淨單純。
+  Widget _buildAdvancedAiCard() {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          '看到美食或旅遊影片沒有寫地址、店名只出現在影片畫面或招牌上？'
-          '可用下面三種方式直接從「影片畫面」抓出所有店名，再用 Google 地圖一鍵補齊地址與座標：',
-        ),
-        const SizedBox(height: 12),
-        _buildCountyDistrictRow(districts),
-        const SizedBox(height: 12),
-        // 方式 A：YouTube 影片網址直接看畫面
-        Text(
-          '方式 1：貼上 YouTube 影片網址（AI 直接看影片畫面）',
-          style: theme.textTheme.titleSmall,
-        ),
-        const SizedBox(height: 6),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final aiDistricts = _aiCounty.isEmpty
+        ? const <String>[]
+        : (kTaiwanRegions[_aiCounty] ?? const <String>[]);
+
+    return Card(
+      child: ExpansionTile(
+        initiallyExpanded: false,
+        leading: const Icon(Icons.auto_awesome_outlined),
+        title: Row(
           children: [
-            Expanded(
-              child: TextField(
-                controller: _videoYoutubeUrlController,
-                decoration: InputDecoration(
-                  labelText: 'YouTube 影片／Shorts 網址',
-                  hintText: 'https://youtu.be/... 或 youtube.com/shorts/...',
-                  isDense: true,
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.content_paste_outlined),
-                    tooltip: '從剪貼簿貼上',
-                    onPressed: () =>
-                        _pasteIntoController(_videoYoutubeUrlController),
-                  ),
-                ),
-                keyboardType: TextInputType.url,
+            const Expanded(child: Text('進階搜尋（AI 功能）')),
+            if (_hasApiKey)
+              const Chip(
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                label: Text('已設定 Key', style: TextStyle(fontSize: 11)),
               ),
-            ),
-            const SizedBox(width: 8),
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: FilledButton.tonalIcon(
-                onPressed: _collecting
-                    ? null
-                    : () => _collectFromUrl(
-                          rawInput: _videoYoutubeUrlController.text,
-                          forceYouTubeVideoAnalysis: true,
-                        ),
-                icon: const Icon(Icons.smart_display_outlined, size: 18),
-                label: const Text('看畫面收集'),
-              ),
-            ),
           ],
         ),
-        const Divider(height: 24),
-        // 方式 B：從影片畫面截圖收集（支援 IG Reels、TikTok、FB、YouTube 全平台）
-        Text(
-          '方式 2：挑選影片畫面截圖（IG Reels／TikTok／FB／YT 全適用）',
-          style: theme.textTheme.titleSmall,
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '看影片時把出現招牌或店名字幕的畫面截圖下來（一次最多選 ${UrlVideoImportService.maxScreenshots} 張），'
-          'AI 會自動辨識畫面裡的每間店名與地址。',
-          style: theme.textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              onPressed: _collecting ? null : _pickVideoScreenshots,
-              icon: const Icon(Icons.add_photo_alternate_outlined),
-              label: Text(
-                _screenshots.isEmpty
-                    ? '選擇影片截圖（可多張）'
-                    : '繼續加選（${_screenshots.length}/${UrlVideoImportService.maxScreenshots}）',
+        subtitle: const Text('需填 Gemini API Key：AI 精準整理文章、從影片畫面收集店名'),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _apiKeyController,
+            obscureText: !_showApiKey,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'Gemini API key',
+              hintText: '貼上 Google AI Studio 免費申請的 key',
+              helperText:
+                  'key 只存在這支手機。填好後「關鍵字／網址匯入」也會自動升級為 AI 精準整理，並解鎖下方影片畫面收集。',
+              helperMaxLines: 3,
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: Icon(
+                      _showApiKey
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                    ),
+                    tooltip: _showApiKey ? '隱藏 key' : '顯示 key',
+                    onPressed: () =>
+                        setState(() => _showApiKey = !_showApiKey),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: '清除已儲存的 key',
+                    onPressed: () async {
+                      _apiKeyController.clear();
+                      await _storage.saveGeminiApiKey('');
+                      if (mounted) {
+                        setState(() => _message = '已清除儲存的 API key。');
+                      }
+                    },
+                  ),
+                ],
               ),
             ),
-            if (_screenshots.isNotEmpty) ...[
-              FilledButton.icon(
-                onPressed: _collecting ? null : _analyzeScreenshots,
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: Text('從 ${_screenshots.length} 張畫面辨識店名'),
+            onChanged: (value) {
+              _storage.saveGeminiApiKey(value);
+              setState(() {});
+            },
+          ),
+          const Divider(height: 24),
+          Text(
+            '影片畫面收集（辨識招牌與字幕店名）',
+            style: theme.textTheme.titleSmall,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: _aiCounty,
+                  decoration: const InputDecoration(
+                    labelText: '影片地區提示（選填）',
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('不限縣市')),
+                    for (final c in kTaiwanRegions.keys)
+                      DropdownMenuItem(value: c, child: Text(c)),
+                  ],
+                  onChanged: (value) => setState(() {
+                    _aiCounty = value ?? '';
+                    _aiDistrict = '';
+                  }),
+                ),
               ),
-              TextButton(
-                onPressed: _collecting
-                    ? null
-                    : () => setState(() => _screenshots.clear()),
-                child: const Text('清空截圖'),
+              const SizedBox(width: 10),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  value: aiDistricts.contains(_aiDistrict) ? _aiDistrict : '',
+                  decoration: const InputDecoration(
+                    labelText: '鄉鎮市區',
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('不限地區')),
+                    for (final d in aiDistricts)
+                      DropdownMenuItem(value: d, child: Text(d)),
+                  ],
+                  onChanged: aiDistricts.isEmpty
+                      ? null
+                      : (value) => setState(() => _aiDistrict = value ?? ''),
+                ),
               ),
             ],
-          ],
-        ),
-        if (_screenshots.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 88,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _screenshots.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, idx) {
-                final item = _screenshots[idx];
-                return Stack(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: Image.memory(
-                        item.bytes,
-                        width: 88,
-                        height: 88,
-                        fit: BoxFit.cover,
-                      ),
+          ),
+          const SizedBox(height: 12),
+          // 1. YouTube 連結看畫面
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _videoYoutubeUrlController,
+                  decoration: InputDecoration(
+                    labelText: '1. YouTube 影片網址（看畫面收集）',
+                    hintText: 'https://youtu.be/...',
+                    isDense: true,
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.content_paste_outlined, size: 18),
+                      tooltip: '貼上網址',
+                      onPressed: () =>
+                          _pasteIntoController(_videoYoutubeUrlController),
                     ),
-                    Positioned(
-                      right: 2,
-                      top: 2,
-                      child: InkWell(
-                        onTap: _collecting
-                            ? null
-                            : () => setState(() => _screenshots.removeAt(idx)),
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            color: Colors.black54,
-                            shape: BoxShape.circle,
+                  ),
+                  keyboardType: TextInputType.url,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: FilledButton.tonal(
+                  onPressed: _collecting
+                      ? null
+                      : () => _collectFromUrl(
+                            rawInput: _videoYoutubeUrlController.text,
+                            analyzeYouTubeVideo: true,
+                            countyHint: '$_aiCounty$_aiDistrict',
                           ),
-                          padding: const EdgeInsets.all(2),
-                          child: const Icon(
-                            Icons.close,
-                            size: 16,
-                            color: Colors.white,
+                  child: const Text('看畫面'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // 2. 影片畫面截圖（支援 IG / TikTok / FB / YT）
+          Text(
+            '2. 影片截圖辨識（IG／TikTok／FB／YT 皆適用，最多 ${UrlVideoImportService.maxScreenshots} 張）',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: _collecting ? null : _pickVideoScreenshots,
+                icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                label: Text(
+                  _screenshots.isEmpty
+                      ? '選擇影片截圖'
+                      : '加選截圖（${_screenshots.length}/${UrlVideoImportService.maxScreenshots}）',
+                ),
+              ),
+              if (_screenshots.isNotEmpty) ...[
+                FilledButton.icon(
+                  onPressed: _collecting ? null : _analyzeScreenshots,
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: Text('辨識 ${_screenshots.length} 張畫面'),
+                ),
+                TextButton(
+                  onPressed: _collecting
+                      ? null
+                      : () => setState(() => _screenshots.clear()),
+                  child: const Text('清空'),
+                ),
+              ],
+            ],
+          ),
+          if (_screenshots.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 76,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _screenshots.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, idx) {
+                  final item = _screenshots[idx];
+                  return Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.memory(
+                          item.bytes,
+                          width: 76,
+                          height: 76,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: InkWell(
+                          onTap: _collecting
+                              ? null
+                              : () =>
+                                  setState(() => _screenshots.removeAt(idx)),
+                          child: Container(
+                            decoration: const BoxDecoration(
+                              color: Colors.black54,
+                              shape: BoxShape.circle,
+                            ),
+                            padding: const EdgeInsets.all(2),
+                            child: const Icon(
+                              Icons.close,
+                              size: 14,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
-        const Divider(height: 24),
-        // 方式 C：從手機短影片檔直接辨識畫面
-        Text(
-          '方式 3：選擇手機裡的短影片／螢幕錄影（15MB 內）',
-          style: theme.textTheme.titleSmall,
-        ),
-        const SizedBox(height: 6),
-        FilledButton.tonalIcon(
-          onPressed: _collecting ? null : _pickAndAnalyzeVideoFile,
-          icon: const Icon(Icons.video_file_outlined),
-          label: const Text('選擇短影片檔並掃描畫面店名'),
-        ),
-        const SizedBox(height: 12),
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: const Text('補充影片來源資訊（選填）'),
-          subtitle: const Text('填入原本的影片連結或頻道名，加入收藏時會一併記錄來源'),
-          children: [
-            TextField(
-              controller: _videoSourceNameController,
-              decoration: const InputDecoration(
-                labelText: '影片頻道／創作者名稱（選填）',
-                isDense: true,
+                    ],
+                  );
+                },
               ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _videoSourceUrlController,
-              decoration: const InputDecoration(
-                labelText: '原始影片連結（選填）',
-                isDense: true,
-              ),
-              keyboardType: TextInputType.url,
             ),
           ],
-        ),
-      ],
+          const SizedBox(height: 12),
+          // 3. 短影片檔掃描
+          Text(
+            '3. 手機短影片／螢幕錄影掃描（15MB 內）',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: _collecting ? null : _pickAndAnalyzeVideoFile,
+            icon: const Icon(Icons.video_file_outlined, size: 18),
+            label: const Text('選擇短影片檔掃描店名'),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _videoSourceNameController,
+                  decoration: const InputDecoration(
+                    labelText: '影片創作者（選填）',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _videoSourceUrlController,
+                  decoration: const InputDecoration(
+                    labelText: '原影片連結（選填）',
+                    isDense: true,
+                  ),
+                  keyboardType: TextInputType.url,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1064,11 +1099,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    '網路與影片收集',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -1087,24 +1117,13 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         onSelected: (_) =>
                             setState(() => _mode = _WebImportMode.url),
                       ),
-                      ChoiceChip(
-                        avatar: const Icon(Icons.ondemand_video, size: 18),
-                        label: const Text('影片畫面收集'),
-                        selected: _mode == _WebImportMode.videoFrame,
-                        onSelected: (_) =>
-                            setState(() => _mode = _WebImportMode.videoFrame),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 12),
                   if (_mode == _WebImportMode.keyword)
                     _buildKeywordModeForm(districts)
-                  else if (_mode == _WebImportMode.url)
-                    _buildUrlModeForm(districts)
                   else
-                    _buildVideoFrameModeForm(districts),
-                  const SizedBox(height: 8),
-                  _buildGeminiKeyExpansion(),
+                    _buildSimpleUrlModeForm(),
                   if (_collecting) ...[
                     const SizedBox(height: 12),
                     const LinearProgressIndicator(),
@@ -1117,6 +1136,8 @@ class _WebImportScreenState extends State<WebImportScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          _buildAdvancedAiCard(),
           if (_candidates.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(
@@ -1149,7 +1170,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         Expanded(
                           child: DropdownButtonFormField<String>(
                             value: _candidateSourceType,
-                            decoration: const InputDecoration(labelText: '來源類型'),
+                            decoration: const InputDecoration(
+                              labelText: '來源類型',
+                              isDense: true,
+                            ),
                             items: [
                               const DropdownMenuItem(
                                 value: '全部來源',
@@ -1171,7 +1195,10 @@ class _WebImportScreenState extends State<WebImportScreen> {
                                     _candidateDistrict == '全部地區'
                                 ? _candidateDistrict
                                 : '全部地區',
-                            decoration: const InputDecoration(labelText: '鄉鎮市區'),
+                            decoration: const InputDecoration(
+                              labelText: '鄉鎮市區',
+                              isDense: true,
+                            ),
                             items: [
                               const DropdownMenuItem(
                                 value: '全部地區',
@@ -1193,6 +1220,7 @@ class _WebImportScreenState extends State<WebImportScreen> {
                         labelText: '關鍵字',
                         hintText: '搜尋候選店名、地址或來源…',
                         prefixIcon: Icon(Icons.search),
+                        isDense: true,
                       ),
                       onChanged: (value) =>
                           setState(() => _candidateKeyword = value),
@@ -1255,7 +1283,6 @@ class _WebImportScreenState extends State<WebImportScreen> {
               [
                 '${c.category}${c.region.isNotEmpty ? '・${c.region}' : ''}',
                 if (c.phone.isNotEmpty) '電話：${c.phone}',
-                if (c.hours.isNotEmpty) '營業：${c.hours}',
                 if (c.notes.isNotEmpty) '備註：${c.notes}',
                 if (c.hasCoordinates)
                   '座標：${c.latitude!.toStringAsFixed(6)}, '
@@ -1263,12 +1290,17 @@ class _WebImportScreenState extends State<WebImportScreen> {
                 else if (address.isNotEmpty)
                   '尚無座標，可按下方 Google 地圖修正，或加入時依地址補'
                 else
-                  '尚無地址與座標，建議按下方「從 Google 地圖搜尋補齊」一次補上',
+                  '尚無地址與座標，建議按下方「從 Google 地圖搜尋補齊」',
                 if (c.sourceLabel.isNotEmpty) '收集來源：${c.sourceLabel}',
               ].join('\n'),
             ),
             isThreeLine: true,
           ),
+          if (c.hours.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              child: CollapsibleHoursRow(hours: c.hours),
+            ),
           if (address.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
