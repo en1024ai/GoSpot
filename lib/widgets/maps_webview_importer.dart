@@ -52,10 +52,12 @@ class MapsWebViewImporter {
     return outcome ?? const MapsWebViewOutcome(cancelled: true);
   }
 
-  /// 依地址（或關鍵字）直接開 Google 地圖修正店名、地址、精準座標、電話與營業時間。
+  /// 依地址或店名直接開 Google 地圖修正店名、地址、精準座標、電話與營業時間。
+  /// [isAddressQuery] 為 false 時代表以「店名＋地區」搜尋，不會把查詢字當成地址從店名中濾掉。
   static Future<MapsWebViewOutcome> lookupByAddress(
     BuildContext context, {
     required String address,
+    bool isAddressQuery = true,
   }) async {
     final trimmed = address.trim();
     if (trimmed.isEmpty) {
@@ -71,8 +73,8 @@ class MapsWebViewImporter {
       builder: (dialogContext) => _MapsWebViewImportDialog(
         sourceUrl: searchUrl,
         shareText: '',
-        dialogTitle: '依地址從 Google 地圖修正',
-        searchedAddress: trimmed,
+        dialogTitle: isAddressQuery ? '依地址從 Google 地圖修正' : '從 Google 地圖補齊店家資料',
+        searchedAddress: isAddressQuery ? trimmed : '',
         lookupByAddressMode: true,
       ),
     );

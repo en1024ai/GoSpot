@@ -1,7 +1,7 @@
 name: mei_shi_jing_dian_lei_da
 description: "踩點趣：收藏餐廳、咖啡店與景點，用目前位置或指定地點找附近最近的收藏。"
 publish_to: 'none'
-version: 1.2.6+10
+version: 1.2.7+11
 
 environment:
   sdk: '>=3.5.0 <4.0.0'
@@ -21,8 +21,10 @@ dependencies:
   url_launcher: ^6.3.1
   # 地理編碼與 Google 地圖短連結解析
   http: ^1.2.2
-  # 內建瀏覽器解析 Google 地圖完整資訊（免 API key）
+  # 內建瀏覽器解析 Google 地圖與網頁內容（免 API key）
   webview_flutter: ^4.10.0
+  # 挑選影片畫面截圖與短影片檔，供畫面辨識店名
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:
