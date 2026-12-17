@@ -491,8 +491,10 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
             '無法顯示在地圖上。按上方「補齊座標」依地址定位，或點「無座標」在地圖標記／編輯手動填座標。';
       }
     }
-    final showNotice =
-        noticeText != null && noticeText != _dismissedNoticeText;
+    final activeNotice =
+        (noticeText != null && noticeText != _dismissedNoticeText)
+            ? noticeText
+            : null;
 
     _scheduleFit(visibleOnMap);
 
@@ -660,11 +662,11 @@ class _CollectionMapScreenState extends State<CollectionMapScreen> {
               ],
             ),
           ),
-          if (showNotice)
+          if (activeNotice != null)
             _MapNotice(
-              text: noticeText,
+              text: activeNotice,
               onConfirm: () =>
-                  setState(() => _dismissedNoticeText = noticeText),
+                  setState(() => _dismissedNoticeText = activeNotice),
             ),
           if (selected != null)
             Positioned(
