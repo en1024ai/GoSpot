@@ -9,7 +9,18 @@ class GeocodeResult {
   final LatLng point;
   final String displayName;
 
-  const GeocodeResult({required this.point, required this.displayName});
+  /// Nominatim 回傳的物件類型（例如 building、amenity、shop、highway、boundary）。
+  final String category;
+
+  /// Nominatim 回傳的子類型（例如 house、restaurant、administrative、residential）。
+  final String type;
+
+  const GeocodeResult({
+    required this.point,
+    required this.displayName,
+    this.category = '',
+    this.type = '',
+  });
 }
 
 /// 地址／地名 → 座標。抽成介面方便測試用假 geocode。
@@ -70,6 +81,7 @@ class GeocodingService implements CoordinateGeocoder {
     final expectedDistrict = _districtOf(query);
     final expectedRoad = _roadOf(query);
     final expectedSection = _sectionOf(query);
+    final expectsHouseNumber = _hasHouseNumber(query);
 
     GeocodeResult? best;
     var bestScore = -1000;
@@ -102,15 +114,19 @@ class GeocodingService implements CoordinateGeocoder {
       }
       final category = raw['category']?.toString() ?? '';
       final type = raw['type']?.toString() ?? '';
-      // 偏好門牌、建物、店家節點，降低純行政區邊界中心點權重
+      // 偏好門牌、建物、店家節點，大幅降低純道路中心點與行政區邊界中心點權重
       if (category == 'building' ||
           category == 'amenity' ||
           category == 'shop' ||
           category == 'tourism' ||
+          category == 'leisure' ||
+          category == 'office' ||
           type == 'house') {
-        score += 15;
+        score += 20;
+      } else if (expectsHouseNumber && category == 'highway') {
+        score -= 40;
       } else if (category == 'boundary' && type == 'administrative') {
-        score -= 30;
+        score -= 60;
       }
 
       if (score > bestScore) {
@@ -118,6 +134,8 @@ class GeocodingService implements CoordinateGeocoder {
         best = GeocodeResult(
           point: LatLng(lat, lng),
           displayName: displayName,
+          category: category,
+          type: type,
         );
       }
     }
@@ -142,6 +160,9 @@ String _normalizeFullWidthDigits(String text) {
   }
   return out;
 }
+
+bool _hasHouseNumber(String address) =>
+    RegExp(r'\d+\s*號').hasMatch(_normalizeFullWidthDigits(address));
 
 /// 簡化台灣地址：拿掉郵遞區號、樓層、之號、括號補充與里名，
 /// Nominatim 對太完整的門牌地址常查不到，簡化版反而查得到路口/路段。
@@ -284,6 +305,7 @@ String _sectionOf(String text) =>
 /// - 已知縣市時，結果縣市不同就拒絕（臺／台視為相同）；
 /// - 已知行政區（鄉鎮市區）時，結果行政區不同就拒絕（避免高雄市鳳山區中山路標到岡山區中山路）；
 /// - 已知路段（一段／二段）時，結果路段不同就拒絕；
+/// - 已知門牌號時，拒絕純道路中心點（category == 'highway'）與純行政區中心點；
 /// - 用店名查的結果，顯示名稱須含店名核心字（避免查到地區中心點）；
 /// - 用地址查的結果：若地址含路／街／大道，結果必須吻合路名，絕不採信僅為縣市或行政區中心點的座標。
 bool isPlausibleGeocodeResult(
@@ -322,6 +344,16 @@ bool isPlausibleGeocodeResult(
   }
 
   final road = _roadOf(address);
+  final expectsHouseNumber = _hasHouseNumber(address);
+  final isRoadCentroid = result.category == 'highway';
+  final isAdminCentroid =
+      result.category == 'boundary' && result.type == 'administrative';
+
+  // 地址明確有路名或門牌時，絕不採信行政區邊界中心點
+  if ((road.isNotEmpty || expectsHouseNumber) && isAdminCentroid) {
+    return false;
+  }
+
   if (kind == GeocodeQueryKind.nameRegion ||
       kind == GeocodeQueryKind.nameAddress) {
     final storeName = _normalizeTai(name.trim());
@@ -330,10 +362,18 @@ bool isPlausibleGeocodeResult(
     // 店名核心：取前段文字（去掉分店/括號尾綴），至少 2 字須出現在結果中
     final core = storeName.split(RegExp(r'[（(【\s・\-—]')).first.trim();
     if (core.length >= 2 && display.contains(core)) return true;
-    // 店名查不到但地址路名吻合，也可採信（nameAddress 查詢）
-    return kind == GeocodeQueryKind.nameAddress &&
+    // 店名查不到但地址路名吻合（且非純道路中心點）才採信
+    if (kind == GeocodeQueryKind.nameAddress &&
         road.isNotEmpty &&
-        display.contains(road);
+        display.contains(road)) {
+      return !(expectsHouseNumber && isRoadCentroid);
+    }
+    return false;
+  }
+
+  // 地址查詢：如果地址明確有門牌號，拒絕只定位到整條路中間點的結果（highway）
+  if (expectsHouseNumber && isRoadCentroid) {
+    return false;
   }
 
   // 地址查詢：如果地址明確有路/街/大道，結果必須包含純路名，避免採信區公所/行政區中心點
@@ -415,6 +455,7 @@ class PlaceGeocoder {
       );
     }
     var sawImplausible = false;
+    var sawRoadCentroid = false;
     for (var i = 0; i < queries.length; i++) {
       final query = queries[i];
       final result = await _geocoder.geocode(query.text);
@@ -431,7 +472,11 @@ class PlaceGeocoder {
             attemptedQueries: i + 1,
           );
         }
-        sawImplausible = true;
+        if (_hasHouseNumber(address) && result.category == 'highway') {
+          sawRoadCentroid = true;
+        } else {
+          sawImplausible = true;
+        }
       }
       if (i < queries.length - 1 && delayBetweenQueries > Duration.zero) {
         await Future<void>.delayed(delayBetweenQueries);
@@ -439,9 +484,11 @@ class PlaceGeocoder {
     }
     return PlaceGeocodeOutcome(
       attemptedQueries: queries.length,
-      failureReason: sawImplausible
-          ? '查到的位置與地址/地區對不上，為避免標錯先留白，請編輯確認地址或手動填座標'
-          : '地址與店名都查不到座標（小店/新店常不在地圖資料裡），請編輯手動填座標',
+      failureReason: sawRoadCentroid
+          ? '只找到路段中心點（沒有精確門牌），為避免圖釘歪掉先留白；建議貼上 Google Maps 分享連結或手動填座標'
+          : sawImplausible
+              ? '查到的位置與地址/地區對不上，為避免標錯先留白，請編輯確認地址或貼上 Google Maps 連結'
+              : '地址與店名都查不到座標（小店/新店常不在 OpenStreetMap 資料裡），建議貼上 Google Maps 連結或手動填座標',
     );
   }
 }
